@@ -11,7 +11,7 @@ from ..models import (Categorie, CompteTresorerie, MouvementTresorerie, Previsio
                       StatutPrevision, TypeFacture, TypeMouvement, Utilisateur)
 from ..schemas import PrevisionIn, PrevisionOut, RealisationIn
 from ..services.factures import factures_ouvertes
-from ..services.tresorerie import D, somme_mouvements, solde_compte
+from ..services.tresorerie import D, perimetre, somme_mouvements, soldes_comptes
 
 router = APIRouter(prefix="/previsions", tags=["Previsions de tresorerie"])
 ENC, DEC = TypeMouvement.ENCAISSEMENT, TypeMouvement.DECAISSEMENT
@@ -85,8 +85,9 @@ def solde_previsionnel(jusqua: date | None = None, granularite: str = Query("moi
     if jusqua < aujourdhui:
         raise HTTPException(400, "La date limite doit etre dans le futur")
 
-    comptes = db.scalars(select(CompteTresorerie).where(CompteTresorerie.actif.is_(True))).all()
-    sa = sum((solde_compte(db, c) for c in comptes), Decimal("0"))
+    per = perimetre(db)  # meme perimetre que le tableau de bord et les rapports
+    comptes = per.comptes
+    sa = sum(soldes_comptes(db, comptes).values(), Decimal("0"))
     seuil = sum((D(c.seuil_minimum) for c in comptes), Decimal("0"))
 
     flux: list[tuple[date, TypeMouvement, Decimal]] = [
@@ -130,7 +131,9 @@ def realisation(debut: date, fin: date, db: Session = Depends(get_db), _=Depends
     for p in db.scalars(select(Prevision).where(Prevision.statut != StatutPrevision.ANNULE,
                                                 Prevision.date_prevue >= debut, Prevision.date_prevue <= fin)):
         prevu[p.type_prevision] += D(p.montant)
-    reel = {ENC: somme_mouvements(db, ENC, debut=debut, fin=fin), DEC: somme_mouvements(db, DEC, debut=debut, fin=fin)}
+    ids = perimetre(db).ids
+    reel = {ENC: somme_mouvements(db, ENC, debut=debut, fin=fin, ids_comptes=ids),
+            DEC: somme_mouvements(db, DEC, debut=debut, fin=fin, ids_comptes=ids)}
 
     def ligne(t):
         return {"prevu": prevu[t], "reel": reel[t], "ecart": reel[t] - prevu[t],

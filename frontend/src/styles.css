@@ -176,3 +176,8 @@ textarea { resize:vertical; }
 }
 @media (max-width:560px) { .fields { grid-template-columns:1fr; } .def { grid-template-columns:1fr; gap:2px 0; } .def dd { margin-bottom:8px; } .recherche input { width:100%; } .bulle, .proposition { max-width:94%; } }
 @media print { .nav, .topbar, .page-actions, .filtres, .toasts { display:none !important; } .contenu { padding:0; } .carte { box-shadow:none; } }
+
+/* ---- historique d'un élément ---- */
+.chrono { list-style:none; margin:0; padding:0 0 0 14px; border-left:2px solid var(--line); display:flex; flex-direction:column; gap:12px; }
+.chrono li { position:relative; padding-left:12px; }
+.chrono li::before { content:""; position:absolute; left:-21px; top:6px; width:10px; height:10px; border-radius:50%; background:var(--brand); border:2px solid var(--surface); }

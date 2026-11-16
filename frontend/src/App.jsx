@@ -20,6 +20,7 @@ import Previsions from "./Previsions.jsx";
 import Rapprochement from "./Rapprochement.jsx";
 import Rappels from "./Rappels.jsx";
 import Utilisateurs from "./Utilisateurs.jsx";
+import Journal from "./Journal.jsx";
 import Notifications from "./Notifications.jsx";
 import MonMotDePasse from "./MonMotDePasse.jsx";
 
@@ -38,6 +39,7 @@ export const PAGES = {
   previsions: { titre: "Prévisions", icone: "previsions", Vue: Previsions },
   rapprochement: { titre: "Rapprochement", icone: "rapprochement", Vue: Rapprochement },
   rappels: { titre: "Rappels par e-mail", icone: "mail", Vue: Rappels },
+  journal: { titre: "Journal d'activité", icone: "historique", Vue: Journal, droit: "auditer" },
   utilisateurs: { titre: "Utilisateurs", icone: "utilisateurs", Vue: Utilisateurs, droit: "administrer" },
   notifications: { titre: "Notifications", icone: "cloche", Vue: Notifications },
 };
@@ -47,7 +49,7 @@ const GROUPES = [
   ["Opérations", ["mouvements", "validations", "transferts", "factures"]],
   ["Référentiels", ["comptes", "categories", "tiers"]],
   ["Pilotage financier", ["budgets", "previsions"]],
-  ["Contrôle", ["rapprochement", "rappels"]],
+  ["Contrôle", ["rapprochement", "rappels", "journal"]],
   ["Administration", ["utilisateurs"]],
 ];
 

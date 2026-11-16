@@ -19,6 +19,7 @@ from ..config import settings
 from ..database import SessionLocal
 from ..models import Client, RappelEmail, TypeFacture
 from ..schemas import FactureOut
+from .audit import journaliser
 from .factures import factures_ouvertes
 
 log = logging.getLogger("rappels")
@@ -178,6 +179,9 @@ def envoyer_rappels(db: Session, items: list[dict], id_utilisateur: int | None =
             erreur = str(e)[:250]
             ligne.statut, ligne.erreur, ligne.cle_unique = "ECHEC", erreur, None  # liberee : nouvel essai possible
             log.warning("Echec rappel %s : %s", it["reference"], e.__class__.__name__)
+        journaliser(db, "RAPPEL_EMAIL", f"Rappel de paiement {'envoyé' if ligne.statut == 'ENVOYE' else 'en échec'} à {it['client']} ({it['envoye_a']}) pour la facture {it['reference']}",
+                    entite="FACTURE", id_entite=it["id_facture"], reference=it["reference"], nom="Système (rappels automatiques)",
+                    details={"statut": ligne.statut, "erreur": erreur})
         db.commit()
         resultats.append({"reference": it["reference"], "client": it["client"], "email": it["envoye_a"],
                           "statut": ligne.statut, "erreur": erreur})
@@ -209,9 +213,11 @@ def envoyer_manuel(db: Session, id_facture: int, id_utilisateur: int) -> RappelE
     try:
         envoyer(reel, prefixe + objet, texte, page)
         ligne.statut = "ENVOYE"
+        journaliser(db, "RAPPEL_EMAIL", f"Rappel de paiement envoyé à {client.nom_client} ({reel}) pour la facture {f.reference}", entite="FACTURE", id_entite=id_facture, reference=f.reference, details={"statut": "ENVOYE", "manuel": True})
         db.commit()
     except Exception as e:
         ligne.statut, ligne.erreur = "ECHEC", str(e)[:250]
+        journaliser(db, "RAPPEL_EMAIL", f"Rappel de paiement en échec pour {client.nom_client} (facture {f.reference})", entite="FACTURE", id_entite=id_facture, reference=f.reference, details={"statut": "ECHEC", "erreur": str(e)[:250], "manuel": True})
         db.commit()
         raise HTTPException(502, f"Envoi impossible : {e.__class__.__name__}. Verifiez la configuration SMTP.")
     return ligne

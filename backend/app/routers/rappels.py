@@ -8,6 +8,7 @@ from ..deps import ADMIN, DG, RF, ROLES_SAISIE, get_current_user, require_roles
 from ..models import RappelEmail, Utilisateur
 from ..schemas import RappelOut, TestEmailIn
 from ..services import emails
+from ..services.audit import journaliser
 
 router = APIRouter(prefix="/rappels", tags=["Rappels par e-mail"])
 ROLES_RAPPELS = (ADMIN, DG, RF)
@@ -48,7 +49,7 @@ def rappeler(id_facture: int, db: Session = Depends(get_db), user: Utilisateur =
 
 
 @router.post("/test")
-def tester(data: TestEmailIn, user: Utilisateur = Depends(require_roles(ADMIN))):
+def tester(data: TestEmailIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(ADMIN))):
     if not emails.smtp_configure():
         raise HTTPException(400, "SMTP_HOST et SMTP_FROM doivent etre renseignes dans .env")
     a = data.destinataire or user.email
@@ -57,6 +58,8 @@ def tester(data: TestEmailIn, user: Utilisateur = Depends(require_roles(ADMIN)))
                        f"Ce message confirme que l'envoi d'e-mails fonctionne.\n\n{settings.societe_nom}\n")
     except Exception as e:
         raise HTTPException(502, f"Envoi impossible : {e.__class__.__name__} - {str(e)[:200]}")
+    journaliser(db, "EMAIL_TEST", f"E-mail de test envoyé à {a}")
+    db.commit()
     return {"envoye_a": a}
 
 

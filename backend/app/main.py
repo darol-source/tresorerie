@@ -5,9 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .database import Base, engine
-from .services import emails
+from .services import audit, emails  # noqa: F401  (audit : enregistre l'écouteur du journal)
 from .routers import (agent, auth, budgets, comptes, dashboard, factures, mouvements, notifications,
-                      previsions, rapports, rapprochements, referentiels, rappels, transferts)
+                      previsions, rapports, rapprochements, referentiels, rappels, transferts, journal)
 
 
 @asynccontextmanager
@@ -31,7 +31,7 @@ app.add_middleware(
 for r in (auth.router, comptes.router, referentiels.categories, referentiels.clients,
           referentiels.fournisseurs, referentiels.modes, mouvements.router,
           transferts.router, dashboard.router, factures.router, budgets.router, previsions.router,
-          rapprochements.router, notifications.router, rapports.router, agent.router, rappels.router):
+          rapprochements.router, notifications.router, rapports.router, agent.router, rappels.router, journal.router):
     app.include_router(r, prefix="/api")
 
 

@@ -1,7 +1,7 @@
 import time
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,6 +12,7 @@ from ..models import Role, Utilisateur
 from ..schemas import (ChangementMotDePasseIn, MotDePasseIn, RoleOut, Token, UtilisateurIn,
                        UtilisateurOut, UtilisateurUpdate)
 from ..security import create_token, hash_password, verify_password
+from ..services.audit import journaliser
 
 router = APIRouter(tags=["Authentification"])
 
@@ -31,14 +32,20 @@ def _verifier_verrou(cle: str) -> None:
 
 
 @router.post("/auth/login", response_model=Token)
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     cle = form.username.strip().lower()
+    ip = request.client.host if request.client else None
     _verifier_verrou(cle)
     user = db.scalar(select(Utilisateur).where(Utilisateur.email == form.username))
     if not user or not user.actif or not verify_password(form.password, user.mot_de_passe):
         _ECHECS[cle].append(time.time())
+        journaliser(db, "CONNEXION_ECHEC", f"Échec de connexion pour « {form.username[:100]} »", nom=form.username[:150], ip=ip)
+        db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identifiants incorrects")
     _ECHECS.pop(cle, None)
+    db.info["audit_user"] = (user.id_utilisateur, f"{user.prenom} {user.nom}".strip(), ip)
+    journaliser(db, "CONNEXION", "Connexion réussie")
+    db.commit()
     return Token(access_token=create_token(user.id_utilisateur))
 
 

@@ -19,7 +19,7 @@ from ..models import (Categorie, Client, CompteTresorerie, Fournisseur, ModePaie
                       TypeFacture, TypeMouvement, Utilisateur)
 from ..routers import budgets, comptes, dashboard, factures, mouvements, previsions, rapports
 from ..routers.referentiels import ECRITURE
-from ..schemas import ClientIn, FactureIn, FournisseurIn, MouvementIn
+from ..schemas import ClientIn, FactureIn, FournisseurIn, MouvementIn, MouvementOut
 
 VALIDITE_PROPOSITION = timedelta(minutes=15)
 LIMITE_RESULTAT = 15000
@@ -109,7 +109,7 @@ def _ar(valeur) -> str:
 
 def _exiger(user: Utilisateur, roles: tuple[str, ...]) -> None:
     if user.role_libelle not in roles:
-        raise ErreurAgent("Le role de l'utilisateur ne permet pas cette action.")
+        raise ErreurAgent("Le rôle de l'utilisateur ne permet pas cette action.")
 
 
 # ---------------------------------------------------------------- lecture
@@ -134,12 +134,12 @@ def _lire(db: Session, user: Utilisateur, nom: str, a: dict):
         return [{"id": t.id_client if a["type"] == "client" else t.id_fournisseur,
                  "nom": t.nom_client if a["type"] == "client" else t.nom_fournisseur} for t in db.scalars(stmt)]
     if nom == "lister_mouvements":
-        return mouvements.lister(
+        return [MouvementOut.model_validate(m) for m in mouvements.lister(
             date_debut=_d(a.get("date_debut")), date_fin=_d(a.get("date_fin")),
             type_mouvement=TypeMouvement(a["type_mouvement"]) if a.get("type_mouvement") else None,
             statut=Statut(a["statut"]) if a.get("statut") else None,
             id_compte=a.get("id_compte"), id_categorie=a.get("id_categorie"), id_client=None, id_fournisseur=None,
-            q=a.get("recherche"), skip=0, limit=max(1, min(int(a.get("limite") or 20), 30)), db=db, _=user)
+            q=a.get("recherche"), skip=0, limit=max(1, min(int(a.get("limite") or 20), 30)), db=db, _=user)]
     if nom == "lister_factures":
         return factures.lister(
             type_facture=TypeFacture(a["type_facture"]) if a.get("type_facture") else None,
@@ -166,7 +166,7 @@ def _preparer(db: Session, user: Utilisateur, nom: str, a: dict) -> tuple[str, d
         champs = {"telephone": a.get("telephone"), "email": a.get("email"), "adresse": a.get("adresse")}
         data = ClientIn(nom_client=a["nom"], **champs) if est_client else FournisseurIn(nom_fournisseur=a["nom"], **champs)
         return ("client" if est_client else "fournisseur"), data.model_dump(mode="json"), \
-            f"Creer le {'client' if est_client else 'fournisseur'} {a['nom']}"
+            f"Créer le {'client' if est_client else 'fournisseur'} {a['nom']}"
 
     if nom == "proposer_creation_facture":
         _exiger(user, ROLES_SAISIE)
@@ -180,7 +180,7 @@ def _preparer(db: Session, user: Utilisateur, nom: str, a: dict) -> tuple[str, d
                          id_client=a["id_tiers"] if creance else None, id_fournisseur=None if creance else a["id_tiers"])
         nom_tiers = tiers.nom_client if creance else tiers.nom_fournisseur
         return "facture", data.model_dump(mode="json"), \
-            f"Creer {'une creance' if creance else 'une dette'} de {_ar(data.montant)} pour {nom_tiers}, echeance le {data.date_echeance}"
+            f"Créer {'une créance' if creance else 'une dette'} de {_ar(data.montant)} pour {nom_tiers}, échéance le {data.date_echeance}"
 
     if nom == "proposer_mouvement":
         _exiger(user, ROLES_SAISIE)
@@ -191,9 +191,9 @@ def _preparer(db: Session, user: Utilisateur, nom: str, a: dict) -> tuple[str, d
         mouvements.verifier_references(db, data)  # memes controles que l'API, sans rien ecrire
         compte = db.get(CompteTresorerie, data.id_compte)
         categorie = db.get(Categorie, data.id_categorie)
-        sens = "Encaissement" if data.type_mouvement == TypeMouvement.ENCAISSEMENT else "Decaissement"
+        sens = "Encaissement" if data.type_mouvement == TypeMouvement.ENCAISSEMENT else "Décaissement"
         return "mouvement", data.model_dump(mode="json"), \
-            f"{sens} de {_ar(data.montant)} sur {compte.libelle_compte}, categorie {categorie.libelle_categorie} ({data.libelle}), enregistre en brouillon"
+            f"{sens} de {_ar(data.montant)} sur {compte.libelle_compte}, catégorie {categorie.libelle_categorie} ({data.libelle}), enregistré en brouillon"
 
     raise ErreurAgent(f"Outil inconnu : {nom}")
 
@@ -317,20 +317,46 @@ def _conversation_openai(db: Session, user: Utilisateur, historique: list[dict])
     return ECHEC, propositions
 
 
+def _repli(db: Session, user: Utilisateur, historique: list[dict], raison: str) -> tuple[str, list[dict]]:
+    from . import assistant_integre
+    texte, propositions = assistant_integre.repondre(db, user, historique)
+    return f"Note : le modèle d'IA n'a pas répondu ({raison}). Voici la réponse de l'assistant intégré.\n\n{texte}", propositions
+
+
 def executer_conversation(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[str, list[dict]]:
     fournisseur = settings.agent_provider.lower()
-    if fournisseur == "ollama":
-        return _conversation_ollama(db, user, historique)
-    if fournisseur == "openai":
-        if not settings.openai_base_url or not settings.openai_model:
-            raise HTTPException(503, "Assistant non configure : renseignez OPENAI_BASE_URL et OPENAI_MODEL dans .env")
-        return _conversation_openai(db, user, historique)
-    return _conversation_anthropic(db, user, historique)
+    if fournisseur == "integre":
+        from . import assistant_integre
+        return assistant_integre.repondre(db, user, historique)
+    try:
+        if fournisseur == "ollama":
+            resultat = _conversation_ollama(db, user, historique)
+        elif fournisseur == "openai":
+            if not settings.openai_base_url or not settings.openai_model:
+                raise HTTPException(503, "Assistant non configure : renseignez OPENAI_BASE_URL et OPENAI_MODEL dans .env")
+            resultat = _conversation_openai(db, user, historique)
+        else:
+            resultat = _conversation_anthropic(db, user, historique)
+    except (httpx.HTTPError, anthropic.APIError) as e:
+        if not settings.agent_repli_integre:
+            raise
+        return _repli(db, user, historique, e.__class__.__name__)
+    texte, propositions = resultat
+    if settings.agent_repli_integre and not propositions and (texte.startswith("Je n'ai pas de reponse") or texte.startswith("Je n'ai pas pu terminer")):
+        return _repli(db, user, historique, "réponse vide")
+    return resultat
 
 
 def statut_agent() -> dict:
-    """Etat de l'assistant pour l'interface : actif, fournisseur, modele et explication si inactif."""
+    """Etat de l'assistant pour l'interface : actif, fournisseur, modele et explication si le modele d'IA est indisponible."""
     fournisseur = settings.agent_provider.lower()
+    repli = " L'assistant intégré répond à la place." if settings.agent_repli_integre else ""
+
+    def indisponible(base: dict, message: str) -> dict:
+        return {**base, "actif": settings.agent_repli_integre, "llm_disponible": False, "detail": message + repli}
+
+    if fournisseur == "integre":
+        return {"fournisseur": "integre", "modele": "Assistant intégré (sans modèle d'IA)", "local": True, "actif": True, "llm_disponible": True, "detail": ""}
     if fournisseur == "ollama":
         base = {"fournisseur": "ollama", "modele": settings.ollama_model, "local": True}
         try:
@@ -338,18 +364,19 @@ def statut_agent() -> dict:
             r.raise_for_status()
             noms = [m.get("name", "") for m in r.json().get("models", [])]
         except (httpx.HTTPError, ValueError):
-            return {**base, "actif": False, "detail": f"Ollama ne repond pas sur {settings.ollama_url}. Installez-le et lancez-le (ollama serve)."}
+            return indisponible(base, f"Ollama ne repond pas sur {settings.ollama_url}. Installez-le et lancez-le (ollama serve).")
         modele = settings.ollama_model
         present = modele in noms or (":" not in modele and any(n.split(":")[0] == modele for n in noms))
         if not present:
-            return {**base, "actif": False, "detail": f"Le modele {modele} n'est pas telecharge. Executez : ollama pull {modele}"}
-        return {**base, "actif": True, "detail": ""}
+            return indisponible(base, f"Le modele {modele} n'est pas telecharge. Executez : ollama pull {modele}.")
+        return {**base, "actif": True, "llm_disponible": True, "detail": ""}
     if fournisseur == "openai":
-        ok = bool(settings.openai_base_url and settings.openai_model)
-        return {"fournisseur": "openai", "modele": settings.openai_model, "local": False, "actif": ok,
-                "detail": "" if ok else "Renseignez OPENAI_BASE_URL et OPENAI_MODEL (et OPENAI_API_KEY) dans le fichier .env, puis redemarrez le backend."}
+        base = {"fournisseur": "openai", "modele": settings.openai_model, "local": False}
+        if not (settings.openai_base_url and settings.openai_model):
+            return indisponible(base, "Renseignez OPENAI_BASE_URL et OPENAI_MODEL (et OPENAI_API_KEY) dans le fichier .env, puis redemarrez le backend.")
+        return {**base, "actif": True, "llm_disponible": True, "detail": ""}
     ok = bool(settings.anthropic_api_key)
-    return {"fournisseur": "anthropic", "modele": settings.anthropic_model, "local": False, "actif": ok,
+    return {"fournisseur": "anthropic", "modele": settings.anthropic_model, "local": False, "actif": ok, "llm_disponible": ok,
             "detail": "" if ok else "Renseignez ANTHROPIC_API_KEY dans le fichier .env du backend, puis redemarrez-le."}
 
 
@@ -378,15 +405,15 @@ def executer_action(db: Session, user: Utilisateur, token: str) -> dict:
             db.add(obj)
             db.commit()
             nom = getattr(obj, "nom_client", None) or obj.nom_fournisseur
-            return {"message": f"{action.capitalize()} {nom} cree."}
+            return {"message": f"{action.capitalize()} {nom} créé."}
         if user.role_libelle not in ROLES_SAISIE:
             raise HTTPException(403, "Permission insuffisante")
         if action == "facture":
             f = factures.creer(FactureIn(**params), db=db, user=user)
-            return {"message": f"Facture {f.reference} creee pour {f.tiers_nom}."}
+            return {"message": f"Facture {f.reference} créée pour {f.tiers_nom}."}
         if action == "mouvement":
             mv = mouvements.creer_mouvement(db, MouvementIn(**params), user)
-            return {"message": f"Operation {mv.reference} enregistree en brouillon. Elle doit etre validee dans Recettes et depenses."}
+            return {"message": f"Opération {mv.reference} enregistrée en brouillon. Elle doit être validée dans Recettes et dépenses."}
         raise HTTPException(400, "Action inconnue")
     except Exception:
         _UTILISES.discard(p["jti"])

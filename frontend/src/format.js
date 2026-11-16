@@ -16,7 +16,10 @@ export const fmtMois = (ym) => {
   const [y, m] = String(ym).split("-");
   return `${MOIS[Number(m) - 1] || m} ${String(y).slice(2)}`;
 };
-export const aujourdhui = () => new Date().toISOString().slice(0, 10);
-export const debutMois = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), 1, 12).toISOString().slice(0, 10);
-export const finMois = (d = new Date()) => new Date(d.getFullYear(), d.getMonth() + 1, 0, 12).toISOString().slice(0, 10);
+// Dates calendaires LOCALES (jamais toISOString : il convertit en UTC et renvoie la veille entre 00h et 03h à UTC+3).
+const deux = (n) => String(n).padStart(2, "0");
+export const isoLocal = (d = new Date()) => `${d.getFullYear()}-${deux(d.getMonth() + 1)}-${deux(d.getDate())}`;
+export const aujourdhui = () => isoLocal(new Date());
+export const debutMois = (d = new Date()) => isoLocal(new Date(d.getFullYear(), d.getMonth(), 1));
+export const finMois = (d = new Date()) => isoLocal(new Date(d.getFullYear(), d.getMonth() + 1, 0));
 export const initiales = (u) => `${(u.prenom || "?")[0]}${(u.nom || "")[0] || ""}`.toUpperCase();

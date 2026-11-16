@@ -360,3 +360,18 @@ class MotDePasseIn(BaseModel):
 class ChangementMotDePasseIn(BaseModel):
     ancien: str = Field(min_length=1, max_length=100)
     nouveau: str = Field(min_length=8, max_length=100)
+
+
+# ---------- Journal d'activité ----------
+class JournalOut(ORM):
+    id_journal: int
+    date_action: datetime
+    id_utilisateur: int | None
+    utilisateur_nom: str
+    adresse_ip: str | None
+    action: str
+    entite: str | None
+    id_entite: int | None
+    reference: str | None
+    description: str
+    details: dict | None = None

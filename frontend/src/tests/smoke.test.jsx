@@ -48,6 +48,12 @@ const DONNEES = {
   "GET /roles": [{ id_role: 1, libelle_role: "ADMINISTRATEUR", description: "" }, { id_role: 4, libelle_role: "CAISSIER", description: "" }],
   "GET /notifications": [{ id_notification: 1, type_notification: "SOLDE_FAIBLE", message: "Solde faible sur le compte Compte BNI", lu: false, date_creation: "2026-11-09T08:00:00" }],
   "GET /notifications/compteur": { non_lues: 1 },
+  "GET /journal": [
+    { id_journal: 2, date_action: "2026-11-09T09:10:00", id_utilisateur: 1, utilisateur_nom: "Super Admin", adresse_ip: "127.0.0.1", action: "MOUVEMENT_VALIDE", entite: "MOUVEMENT", id_entite: 1, reference: "REF-1",
+      description: "Validation de l'opération REF-1 — recette de 2 000 000 Ar", details: { modifications: { statut: { avant: "BROUILLON", apres: "VALIDE" } } } },
+    { id_journal: 1, date_action: "2026-11-09T09:00:00", id_utilisateur: null, utilisateur_nom: "inconnu@x.mg", adresse_ip: "10.0.0.5", action: "CONNEXION_ECHEC", entite: null, id_entite: null, reference: null, description: "Échec de connexion pour « inconnu@x.mg »", details: null },
+  ],
+  "GET /journal/filtres": { utilisateurs: [{ id: 1, nom: "Super Admin" }], actions: ["CONNEXION_ECHEC", "MOUVEMENT_VALIDE"] },
   "GET /agent/statut": { actif: true, modele: "qwen2.5:7b", local: true, fournisseur: "ollama", detail: "" },
   "POST /agent/chat": { reponse: "Votre trésorerie est saine.", propositions: [{ token: "jeton", action: "client", description: "Créer le client Société Test" }] },
   "POST /agent/executer": { message: "Client Société Test créé." },
@@ -105,7 +111,7 @@ describe("navigation : chaque écran s'affiche avec des données réalistes", ()
   const ATTENDU = {
     dashboard: "Solde total de trésorerie", assistant: "Comment puis-je vous aider", rapports: "Recettes par catégorie", mouvements: "Opération 2", validations: "Opérations à valider",
     transferts: "Dépôt en banque", factures: "Client Alpha", comptes: "Caisse principale", categories: "Nouvelle catégorie", tiers: "Client Alpha", budgets: "Dépassé",
-    previsions: "Solde négatif", rapprochement: "Caisse principale", rappels: "Mode test actif", utilisateurs: "Rakoto", notifications: "Solde faible sur le compte Compte BNI",
+    previsions: "Solde négatif", rapprochement: "Caisse principale", rappels: "Mode test actif", utilisateurs: "Rakoto", notifications: "Solde faible sur le compte Compte BNI", journal: "Validation de l'opération REF-1",
   };
   it("parcourt toutes les pages sans erreur d'affichage", async () => {
     await ouvrir("dashboard");
@@ -124,6 +130,7 @@ describe("droits par rôle", () => {
     await ouvrir("mouvements", "CAISSIER");
     expect(screen.queryByRole("button", { name: /Utilisateurs/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Validations/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Journal d'activité/ })).toBeNull();
     await waitFor(() => screen.getByText("Opération 2"));
     expect(screen.getByRole("button", { name: /Nouvelle opération/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Valider" })).toBeNull();
@@ -138,6 +145,31 @@ describe("droits par rôle", () => {
     await waitFor(() => screen.getByText("Opération 2"));
     expect(screen.getByText("Réservé à la direction")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Valider" }).length).toBe(1); // seule l'opération de 100 000 Ar
+  });
+});
+
+describe("journal d'activité", () => {
+  it("affiche les événements, ouvre le détail avant/après et l'historique d'une opération", async () => {
+    await ouvrir("journal");
+    await screen.findByText("Validation de l'opération REF-1 — recette de 2 000 000 Ar");
+    expect(within(document.querySelector(".contenu table")).getByText("Connexion refusée")).toBeTruthy();
+    fireEvent.click(screen.getByText("Validation de l'opération REF-1 — recette de 2 000 000 Ar").closest("tr"));
+    const d = within(await screen.findByRole("dialog"));
+    expect(d.getByText("Avant")).toBeTruthy();
+    expect(d.getByText("BROUILLON")).toBeTruthy();
+    expect(d.getByText("VALIDE")).toBeTruthy();
+    cleanup();
+
+    await ouvrir("mouvements");
+    fireEvent.click((await screen.findByText("Opération 1")).closest("tr"));
+    const fiche = within(await screen.findByRole("dialog"));
+    await fiche.findByText("Historique");
+    await fiche.findByText(/Validation de l'opération REF-1/);
+    expect(appels.some((a) => a.cle === "GET /journal")).toBe(true);
+  });
+  it("le comptable consulte le journal, le caissier non", async () => {
+    await ouvrir("dashboard", "COMPTABLE");
+    expect(screen.getByRole("button", { name: /Journal d'activité/ })).toBeTruthy();
   });
 });
 

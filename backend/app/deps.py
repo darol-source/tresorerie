@@ -1,5 +1,5 @@
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -18,9 +18,10 @@ COMPTABLE = "COMPTABLE"
 ROLES_VALIDATION = (ADMIN, DG, RF)
 ROLES_VALIDATION_ELEVEE = (ADMIN, DG)
 ROLES_SAISIE = (ADMIN, DG, RF, CAISSIER)
+ROLES_AUDIT = (ADMIN, DG, RF, COMPTABLE)
 
 
-def get_current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)) -> Utilisateur:
+def get_current_user(request: Request, token: str = Depends(oauth2), db: Session = Depends(get_db)) -> Utilisateur:
     erreur = HTTPException(status.HTTP_401_UNAUTHORIZED, "Authentification invalide")
     try:
         payload = decode_token(token)
@@ -29,6 +30,8 @@ def get_current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)
         raise erreur
     if not user or not user.actif:
         raise erreur
+    # Sert au journal d'activité : qui agit, depuis quelle adresse
+    db.info["audit_user"] = (user.id_utilisateur, f"{user.prenom} {user.nom}".strip(), request.client.host if request.client else None)
     return user
 
 

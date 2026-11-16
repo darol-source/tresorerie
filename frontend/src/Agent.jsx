@@ -50,6 +50,7 @@ export default function Agent() {
     <>
       <PageTete titre="Assistant" sousTitre={statut?.modele ? `Modèle : ${statut.modele}${statut.local ? " — exécuté sur cette machine, vos données ne sortent pas" : ""}` : undefined} />
       {!actif && <Alerte ton="ko">L'assistant n'est pas actif. {statut.detail}</Alerte>}
+      {actif && statut?.detail && <Alerte ton="info">{statut.detail}</Alerte>}
       <Carte plat classe="chat">
         <div className="chat-fil">
           {!msgs.length && (

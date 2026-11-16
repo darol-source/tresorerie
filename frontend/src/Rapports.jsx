@@ -2,9 +2,9 @@ import { useState } from "react";
 import { api, qs, telecharger } from "./api";
 import { Alerte, Carte, Chargement, Kpi, PageTete, Segment, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
-import { aujourdhui, debutMois, finMois, fmtAr, fmtDate, fmtPct } from "./format.js";
+import { aujourdhui, debutMois, finMois, fmtAr, fmtDate, fmtPct, isoLocal } from "./format.js";
 
-const iso = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).toISOString().slice(0, 10);
+const iso = isoLocal;
 
 function plage(preset) {
   const n = new Date();

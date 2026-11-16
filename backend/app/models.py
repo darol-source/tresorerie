@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, UniqueConstraint, Date, DateTime, Enum as SAEnum, ForeignKey,
+    Boolean, CheckConstraint, Index, Text, UniqueConstraint, Date, DateTime, Enum as SAEnum, ForeignKey,
     Numeric, String, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -111,7 +111,12 @@ class ModePaiement(Base):
 
 class MouvementTresorerie(Base):
     __tablename__ = "mouvement_tresorerie"
-    __table_args__ = (CheckConstraint("montant > 0", name="ck_mouvement_montant"),)
+    __table_args__ = (
+        CheckConstraint("montant > 0", name="ck_mouvement_montant"),
+        # agregations de tresorerie : solde par compte, totaux par statut/type/periode
+        Index("ix_mouvement_compte_agr", "id_compte", "statut", "type_mouvement", "date_mouvement"),
+        Index("ix_mouvement_agr", "statut", "type_mouvement", "date_mouvement"),
+    )
 
     id_mouvement: Mapped[int] = mapped_column(primary_key=True)
     reference: Mapped[str] = mapped_column(String(40), unique=True)
@@ -160,7 +165,11 @@ class MouvementTresorerie(Base):
 
 class Transfert(Base):
     __tablename__ = "transfert"
-    __table_args__ = (CheckConstraint("montant > 0", name="ck_transfert_montant"),)
+    __table_args__ = (
+        CheckConstraint("montant > 0", name="ck_transfert_montant"),
+        Index("ix_transfert_source_agr", "id_compte_source", "statut", "date_transfert"),
+        Index("ix_transfert_dest_agr", "id_compte_destination", "statut", "date_transfert"),
+    )
 
     id_transfert: Mapped[int] = mapped_column(primary_key=True)
     reference: Mapped[str] = mapped_column(String(40), unique=True)
@@ -349,3 +358,29 @@ class RappelEmail(Base):
     @property
     def client_nom(self) -> str:
         return self.facture.tiers_nom
+
+
+class JournalAudit(Base):
+    """Journal d'activité : écriture seule. Chaque ligne est créée dans la même transaction que l'action qu'elle décrit."""
+    __tablename__ = "journal_audit"
+    __table_args__ = (Index("ix_journal_entite", "entite", "id_entite"),)
+
+    id_journal: Mapped[int] = mapped_column(primary_key=True)
+    date_action: Mapped[datetime] = mapped_column(DateTime, index=True)
+    id_utilisateur: Mapped[int | None] = mapped_column(ForeignKey("utilisateur.id_utilisateur"), index=True)
+    utilisateur_nom: Mapped[str] = mapped_column(String(150))  # copie : reste lisible si le compte est renommé ou désactivé
+    adresse_ip: Mapped[str | None] = mapped_column(String(45))
+    action: Mapped[str] = mapped_column(String(40), index=True)
+    entite: Mapped[str | None] = mapped_column(String(30))
+    id_entite: Mapped[int | None] = mapped_column()
+    reference: Mapped[str | None] = mapped_column(String(150))
+    description: Mapped[str] = mapped_column(String(500))
+    donnees: Mapped[str | None] = mapped_column(Text)  # JSON : anciennes et nouvelles valeurs
+
+    @property
+    def details(self) -> dict | None:
+        import json
+        try:
+            return json.loads(self.donnees) if self.donnees else None
+        except ValueError:
+            return None

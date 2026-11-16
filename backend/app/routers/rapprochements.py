@@ -12,6 +12,7 @@ from ..deps import ADMIN, COMPTABLE, DG, RF, ROLES_VALIDATION, get_current_user,
 from ..models import (CompteTresorerie, LigneReleve, MouvementTresorerie, Rapprochement,
                       Statut, StatutRapprochement, Transfert, TypeMouvement, Utilisateur)
 from ..schemas import RapprochementIn, RapprochementOut, ValidationRapprochementIn
+from ..services.audit import journaliser
 from ..services.tresorerie import D, solde_compte
 
 router = APIRouter(prefix="/rapprochements", tags=["Rapprochement bancaire et controle de caisse"])
@@ -127,6 +128,8 @@ async def importer_releve(id_rapprochement: int, fichier: UploadFile = File(...)
             pris.add((meilleur["type"], meilleur["id"]))
     db.execute(delete(LigneReleve).where(LigneReleve.id_rapprochement == id_rapprochement))
     db.add_all(lignes)
+    journaliser(db, "RELEVE_IMPORTE", f"Import d'un relevé pour le rapprochement #{id_rapprochement} : {len(lignes)} ligne(s), {len(pris)} rapprochée(s)",
+                entite="RAPPROCHEMENT", id_entite=id_rapprochement, details={"lignes": len(lignes), "rapprochees": len(pris), "fichier": (fichier.filename or "")[:120]})
     db.commit()
     return {"lignes_importees": len(lignes), "rapprochees": len(pris), "non_rapprochees": len(lignes) - len(pris)}
 

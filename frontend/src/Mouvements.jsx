@@ -7,6 +7,7 @@ import { aujourdhui, fmtAr, fmtDate, fmtDateHeure } from "./format.js";
 import { STATUT_MV, TYPE_MV } from "./libelles.js";
 import { peutValider } from "./droits.js";
 import { useActionsMouvement } from "./actionsMouvement.js";
+import HistoriqueElement from "./Historique.jsx";
 
 const PAGE = 50;
 const vide = () => ({ id: null, type_mouvement: "ENCAISSEMENT", date_mouvement: aujourdhui(), libelle: "", montant: "", id_compte: "", id_categorie: "", id_mode: "", id_client: "", id_fournisseur: "", id_facture: null, fichier: null });
@@ -156,6 +157,7 @@ export default function Mouvements() {
                 : peut("saisir") ? <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => joindre(detail, e.target.files[0])} aria-label="Joindre une pièce" /> : "Aucune"}
             </dd>
           </dl>
+          {peut("auditer") && <><h4 style={{ margin: "18px 0 8px" }}>Historique</h4><HistoriqueElement entite="MOUVEMENT" id={detail.id_mouvement} /></>}
         </Modal>
       )}
 

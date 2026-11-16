@@ -1,5 +1,6 @@
 import os
 
+os.environ.setdefault("ENVIRONNEMENT", "test")
 os.environ["DATABASE_URL"] = "sqlite:///./test_tresorerie.db"
 if os.path.exists("test_tresorerie.db"):
     os.remove("test_tresorerie.db")

@@ -6,14 +6,14 @@ from ..database import get_db
 from ..deps import ADMIN, DG, RF, get_current_user, require_roles
 from ..models import CompteTresorerie
 from ..schemas import CompteIn, CompteOut, CompteUpdate
-from ..services.tresorerie import D, solde_compte
+from ..services.tresorerie import D, solde_compte, soldes_comptes
 
 router = APIRouter(prefix="/comptes", tags=["Comptes de tresorerie"])
 
 
-def enrichir(db: Session, compte: CompteTresorerie) -> CompteOut:
+def enrichir(db: Session, compte: CompteTresorerie, solde=None) -> CompteOut:
     sortie = CompteOut.model_validate(compte)
-    sortie.solde_actuel = solde_compte(db, compte)
+    sortie.solde_actuel = solde if solde is not None else solde_compte(db, compte)
     sortie.solde_faible = sortie.solde_actuel < D(compte.seuil_minimum)
     return sortie
 
@@ -23,7 +23,9 @@ def lister(actifs_seulement: bool = False, db: Session = Depends(get_db), _=Depe
     stmt = select(CompteTresorerie).order_by(CompteTresorerie.libelle_compte)
     if actifs_seulement:
         stmt = stmt.where(CompteTresorerie.actif.is_(True))
-    return [enrichir(db, c) for c in db.scalars(stmt)]
+    comptes = db.scalars(stmt).all()
+    soldes = soldes_comptes(db, comptes)
+    return [enrichir(db, c, soldes[c.id_compte]) for c in comptes]
 
 
 @router.post("", response_model=CompteOut, status_code=201)

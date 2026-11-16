@@ -8,6 +8,7 @@ const REGLES = {
   validerEleve: [A, DG],
   gerer: [A, DG, RF],
   rapprocher: [A, DG, RF, COMPTABLE],
+  auditer: [A, DG, RF, COMPTABLE],
   administrer: [A],
 };
 

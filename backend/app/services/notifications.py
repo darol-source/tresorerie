@@ -1,13 +1,13 @@
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import (Budget, CompteTresorerie, MouvementTresorerie, Notification, Statut,
                       TypeFacture, TypeMouvement)
 from . import budgets as svc_budgets
 from .factures import factures_ouvertes
-from .tresorerie import D, solde_compte
+from .tresorerie import D, soldes_comptes
 
 JOURS_PREAVIS = 7
 
@@ -23,8 +23,10 @@ def notifier(db: Session, id_utilisateur: int, type_: str, message: str, cle: st
 def generer_alertes(db: Session, id_utilisateur: int, valideur: bool) -> None:
     aujourdhui = date.today()
 
-    for c in db.scalars(select(CompteTresorerie).where(CompteTresorerie.actif.is_(True))):
-        if solde_compte(db, c) < D(c.seuil_minimum):
+    comptes = db.scalars(select(CompteTresorerie).where(CompteTresorerie.actif.is_(True))).all()
+    soldes = soldes_comptes(db, comptes)  # 3 requetes pour tous les comptes (au lieu de 4 par compte)
+    for c in comptes:
+        if soldes[c.id_compte] < D(c.seuil_minimum):
             notifier(db, id_utilisateur, "SOLDE_FAIBLE", f"Solde faible sur le compte {c.libelle_compte}",
                      f"SOLDE:{c.id_compte}:{aujourdhui}")
 
@@ -48,7 +50,7 @@ def generer_alertes(db: Session, id_utilisateur: int, valideur: bool) -> None:
 
     if valideur:
         M = MouvementTresorerie
-        n = len(db.scalars(select(M.id_mouvement).where(M.statut == Statut.BROUILLON)).all())
+        n = db.scalar(select(func.count(M.id_mouvement)).where(M.statut == Statut.BROUILLON)) or 0
         if n:
             notifier(db, id_utilisateur, "EN_ATTENTE", f"{n} operation(s) en attente de validation",
                      f"ATT:{aujourdhui}:{n}")
