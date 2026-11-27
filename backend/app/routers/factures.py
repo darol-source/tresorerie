@@ -6,11 +6,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ROLES_SAISIE, ROLES_VALIDATION, get_current_user, require_roles
-from ..models import (Client, Facture, Fournisseur, MouvementTresorerie, TypeFacture,
-                      TypeMouvement, Utilisateur)
+from ..deps import DG, RF, ROLES_SAISIE, ROLES_VALIDATION, get_current_user, require_roles
+from ..models import (Categorie, Client, Commande, EcheanceFacture, Facture, Fournisseur, MouvementTresorerie, Nature, SensCommande, StatutCommande,
+                      TypeCommande, TypeFacture, TypeMouvement, Utilisateur)
 from ..schemas import AnnulationIn, FactureIn, FactureOut, MouvementIn, MouvementOut, PaiementIn
-from ..services.factures import enrichir, payes_par_facture
+from ..config import settings
+from ..services.commandes import reste_commande
+from ..services.factures import construire_plan, enrichir, payes_par_facture
 from ..services.tresorerie import D, generer_reference
 from .mouvements import creer_mouvement
 
@@ -59,8 +61,54 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
         data.id_client = None
     if not tiers or not tiers.actif:
         raise HTTPException(400, "Client ou fournisseur inexistant ou inactif")
+    creance = data.type_facture == TypeFacture.CREANCE
+    regle = settings.creance_sur_commande if creance else settings.dette_sur_commande
+    nom = "creance" if creance else "dette"
+    if creance:
+        data.id_categorie = None
+    plan: list[tuple] = []
+    if data.mode_reglement == "PAR_MOIS":  # facilite de paiement : accordee par le DG ou le responsable financier
+        if user.role_libelle not in (DG, RF):
+            raise HTTPException(403, "Le paiement par mois est accorde par le directeur general ou le responsable financier")
+        if not data.nb_mensualites or not data.date_premiere_echeance:
+            raise HTTPException(400, "Indiquez le nombre de mensualites et la date de la premiere")
+        if data.date_premiere_echeance < data.date_facture:
+            raise HTTPException(400, "La premiere mensualite ne peut pas preceder la date de la facture")
+        plan = construire_plan(D(data.montant), data.nb_mensualites, data.date_premiere_echeance)
+        data.date_echeance = plan[-1][1]  # l'echeance de la facture est celle de la derniere mensualite
+    if regle and not data.id_commande:
+        if creance:
+            raise HTTPException(400, "Une creance se cree a partir d'un bon de commande client confirme (page Devis et commandes)")
+        # dette directe : uniquement hors categorie d'achat (un achat passe par un bon de commande fournisseur)
+        if not data.id_categorie:
+            raise HTTPException(400, "Choisissez la categorie de la dette (hors achat) ; un achat se cree a partir d'un bon de commande fournisseur")
+        cat = db.get(Categorie, data.id_categorie)
+        if not cat or not cat.actif or cat.nature != Nature.DEPENSE:
+            raise HTTPException(400, "Categorie de depense inconnue ou inactive")
+        if cat.exige_bon_commande:
+            raise HTTPException(400, "Une dette de categorie d'achat se cree a partir d'un bon de commande fournisseur confirme (page Devis et commandes)")
+    if data.id_commande:  # facture issue d'une commande : sa part facturee sort de la prevision (pas de double comptage)
+        cmd = db.get(Commande, data.id_commande)
+        if not cmd or cmd.statut != StatutCommande.OUVERTE:
+            raise HTTPException(400, "Commande inexistante ou annulee")
+        if cmd.type_commande != TypeCommande.BON_COMMANDE:
+            raise HTTPException(400, "Confirmez d'abord le devis en bon de commande avant de le facturer")
+        attendu = SensCommande.CLIENT if data.type_facture == TypeFacture.CREANCE else SensCommande.FOURNISSEUR
+        if cmd.sens != attendu or cmd.id_client != data.id_client or cmd.id_fournisseur != data.id_fournisseur:
+            raise HTTPException(400, "La facture ne correspond pas au client ou au fournisseur de la commande")
+        data.id_categorie = cmd.id_categorie if not creance else None  # une dette issue d'un bon porte la categorie d'achat du bon
+        reste = reste_commande(db, cmd)
+        if D(data.montant) > reste:
+            raise HTTPException(400, "Le montant depasse le reste a facturer de la commande")
+        if regle:
+            if D(data.montant) != reste:
+                raise HTTPException(400, f"La {nom} doit porter sur la totalite du reste du bon de commande ({int(reste):,} Ar)".replace(",", " "))
+            if data.date_echeance > cmd.date_paiement_prevue:
+                raise HTTPException(400, f"L'echeance de la {nom} ne peut pas depasser la date de paiement prevue du bon de commande")
     prefixe = "FAC-C" if data.type_facture == TypeFacture.CREANCE else "FAC-F"
-    f = Facture(**data.model_dump(), reference=generer_reference(prefixe), id_utilisateur=user.id_utilisateur)
+    f = Facture(**data.model_dump(exclude={"nb_mensualites", "date_premiere_echeance"}), reference=generer_reference(prefixe), id_utilisateur=user.id_utilisateur)
+    for i, (montant, jour) in enumerate(plan, 1):
+        f.plan_echeances.append(EcheanceFacture(numero=i, date_echeance=jour, montant=montant))
     db.add(f)
     db.commit()
     return enrichir(charger_facture(db, f.id_facture), {})
@@ -88,6 +136,7 @@ def payer(id_facture: int, data: PaiementIn, db: Session = Depends(get_db),
     mouvement = MouvementIn(
         date_mouvement=data.date_mouvement, libelle=libelle, montant=data.montant, type_mouvement=type_mv,
         id_compte=data.id_compte, id_categorie=data.id_categorie, id_mode=data.id_mode, id_facture=id_facture,
+        reference_paiement=data.reference_paiement,
     )
     return creer_mouvement(db, mouvement, user)
 

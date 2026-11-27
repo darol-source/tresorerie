@@ -59,15 +59,20 @@ export default function Budgets() {
               <Carte key={b.id_budget} classe="compte">
                 <div className="compte-ligne" style={{ alignItems: "flex-start" }}>
                   <div><h3 style={{ color: "var(--ink)" }}>{b.categorie_libelle}</h3><span>{PERIODES[b.periode]} · du {fmtDate(b.date_debut)} au {fmtDate(b.date_fin)}</span></div>
-                  <Badge ton={tonBadge}>{lib}</Badge>
+                  <Badge ton={b.risque_depassement ? "attente" : tonBadge}>{b.risque_depassement ? "À surveiller" : lib}</Badge>
                 </div>
                 <div className="compte-solde">{fmtPct(pct)}</div>
                 <Barre pct={pct} ton={ton} />
                 <dl className="def" style={{ gridTemplateColumns: "1fr auto", gap: "4px 10px" }}>
                   <dt>Budget</dt><dd>{fmtAr(b.montant_previsionnel)}</dd>
                   <dt>Dépensé</dt><dd>{fmtAr(b.depenses_reelles)}</dd>
+                  {(Number(b.depenses_prevues) > 0 || Number(b.depenses_commandes) > 0) && <>
+                    {Number(b.depenses_prevues) > 0 && <><dt>Prévisions à venir</dt><dd>{fmtAr(b.depenses_prevues)}</dd></>}
+                    {Number(b.depenses_commandes) > 0 && <><dt>Commandes en cours</dt><dd>{fmtAr(b.depenses_commandes)}</dd></>}
+                    <dt>Engagé (réel + à venir)</dt><dd className={b.risque_depassement || Number(b.engage_restant) < 0 ? "texte-ko" : ""}>{fmtAr(b.engage)}</dd></>}
                   <dt>{b.etat === "DEPASSE" ? "Dépassement" : "Reste"}</dt><dd className={b.etat === "DEPASSE" ? "texte-ko" : "texte-ok"}>{fmtAr(b.etat === "DEPASSE" ? b.depassement : b.budget_restant)}</dd>
                 </dl>
+                {b.risque_depassement && <div className="texte-ko" style={{ fontSize: 13 }}>Avec les prévisions et commandes à venir, ce budget sera dépassé de {fmtAr(Number(b.engage) - Number(b.montant_previsionnel))}.</div>}
                 {peut("gerer") && <div style={{ display: "flex", gap: 6 }}>
                   <button className="btn btn-lien btn-sm" onClick={() => { setErr(""); setForm({ id: b.id_budget, categorie_libelle: b.categorie_libelle, montant_previsionnel: String(b.montant_previsionnel) }); }}>Modifier le montant</button>
                   <button className="btn btn-lien ko btn-sm" onClick={() => desactiver(b)}>Désactiver</button>
@@ -81,7 +86,7 @@ export default function Budgets() {
       {form && (
         <Modal titre={form.id ? `Modifier — ${form.categorie_libelle}` : "Nouveau budget"} taille="sm" onClose={() => setForm(null)} onSubmit={enregistrer} err={err}>
           {!form.id && <>
-            <Champ label="Catégorie de dépense" full><select value={form.id_categorie} onChange={(e) => setForm({ ...form, id_categorie: e.target.value })} required><option value="">Choisir…</option>{cats.filter((c) => c.nature === "DEPENSE" && c.actif).map((c) => <option key={c.id_categorie} value={c.id_categorie}>{c.libelle_categorie}</option>)}</select></Champ>
+            <Champ label="Catégorie de dépense" full><select value={form.id_categorie} onChange={(e) => setForm({ ...form, id_categorie: e.target.value })} required><option value="">Choisir…</option>{cats.filter((c) => c.nature === "DEPENSE" && c.actif && !c.reservee_reglement).map((c) => <option key={c.id_categorie} value={c.id_categorie}>{c.libelle_categorie}</option>)}</select></Champ>
             <Champ label="Période"><select value={form.periode} onChange={(e) => setForm({ ...form, periode: e.target.value })}>{Object.entries(PERIODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Champ>
             <Champ label="Date de début"><input type="date" value={form.date_debut} onChange={(e) => setForm({ ...form, date_debut: e.target.value })} required /></Champ>
           </>}

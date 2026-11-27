@@ -29,7 +29,7 @@ def lister(actifs_seulement: bool = False, db: Session = Depends(get_db), _=Depe
 
 
 @router.post("", response_model=CompteOut, status_code=201)
-def creer(data: CompteIn, db: Session = Depends(get_db), _=Depends(require_roles(ADMIN, DG, RF))):
+def creer(data: CompteIn, db: Session = Depends(get_db), _=Depends(require_roles(DG, RF))):
     compte = CompteTresorerie(**data.model_dump())
     db.add(compte)
     db.commit()
@@ -39,7 +39,7 @@ def creer(data: CompteIn, db: Session = Depends(get_db), _=Depends(require_roles
 
 @router.put("/{id_compte}", response_model=CompteOut)
 def modifier(id_compte: int, data: CompteUpdate, db: Session = Depends(get_db),
-             _=Depends(require_roles(ADMIN, DG, RF))):
+             _=Depends(require_roles(DG, RF))):
     compte = db.get(CompteTresorerie, id_compte)
     if not compte:
         raise HTTPException(404, "Compte introuvable")

@@ -81,6 +81,11 @@ class Categorie(Base):
     nature: Mapped[Nature] = mapped_column(enum_col(Nature))
     description: Mapped[str | None] = mapped_column(String(255))
     actif: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Categorie de depense reservee aux achats : un decaissement exige alors un bon de commande fournisseur (ou une dette qui en decoule)
+    exige_bon_commande: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Categorie reservee au reglement d'une creance ou d'une dette (Encaisser / Payer) : creances et dettes sont deja comptees dans les
+    # previsions a leur echeance, donc elle est interdite dans les previsions et dans les recettes/depenses saisies a la main
+    reservee_reglement: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class Client(Base):
@@ -126,6 +131,9 @@ class MouvementTresorerie(Base):
     type_mouvement: Mapped[TypeMouvement] = mapped_column(enum_col(TypeMouvement))
     statut: Mapped[Statut] = mapped_column(enum_col(Statut), default=Statut.BROUILLON, index=True)
     piece_justificative: Mapped[str | None] = mapped_column(String(255))
+    # Reference de la transaction chez l'operateur (Mvola, Orange Money, Airtel Money) ou de la banque (virement, cheque)
+    reference_paiement: Mapped[str | None] = mapped_column(String(80), index=True)
+    id_commande: Mapped[int | None] = mapped_column(ForeignKey("commande.id_commande"), index=True)  # recette qui regle un bon de commande en une fois
     id_compte: Mapped[int] = mapped_column(ForeignKey("compte_tresorerie.id_compte"))
     id_categorie: Mapped[int] = mapped_column(ForeignKey("categorie.id_categorie"))
     id_mode: Mapped[int] = mapped_column(ForeignKey("mode_paiement.id_mode"))
@@ -233,11 +241,21 @@ class Facture(Base):
     annulee: Mapped[bool] = mapped_column(Boolean, default=False)
     id_client: Mapped[int | None] = mapped_column(ForeignKey("client.id_client"))
     id_fournisseur: Mapped[int | None] = mapped_column(ForeignKey("fournisseur.id_fournisseur"))
+    id_commande: Mapped[int | None] = mapped_column(ForeignKey("commande.id_commande"), index=True)  # commande (bon de commande) dont elle decoule
+    id_categorie: Mapped[int | None] = mapped_column(ForeignKey("categorie.id_categorie"))  # dette : categorie de depense (achat si issue d'un bon)
+    # UNE_FOIS : une seule echeance (paiements partiels permis) ; PAR_MOIS : plan de mensualites (table echeance_facture)
+    mode_reglement: Mapped[str] = mapped_column(String(10), default="UNE_FOIS")
     id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
     date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     client: Mapped[Client | None] = relationship(lazy="joined")
     fournisseur: Mapped[Fournisseur | None] = relationship(lazy="joined")
+    categorie: Mapped[Categorie | None] = relationship(lazy="joined")
+    plan_echeances: Mapped[list["EcheanceFacture"]] = relationship(order_by="EcheanceFacture.numero", cascade="all, delete-orphan", lazy="selectin")
+
+    @property
+    def categorie_libelle(self) -> str | None:
+        return self.categorie.libelle_categorie if self.categorie else None
 
     @property
     def tiers_nom(self) -> str:
@@ -279,6 +297,7 @@ class Prevision(Base):
     id_compte: Mapped[int | None] = mapped_column(ForeignKey("compte_tresorerie.id_compte"))
     statut: Mapped[StatutPrevision] = mapped_column(enum_col(StatutPrevision), default=StatutPrevision.PREVU)
     id_mouvement: Mapped[int | None] = mapped_column(ForeignKey("mouvement_tresorerie.id_mouvement"))
+    id_recurrence: Mapped[int | None] = mapped_column(ForeignKey("prevision_recurrente.id_recurrence"), index=True)  # regle qui l'a generee
     id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
 
 
@@ -293,10 +312,21 @@ class Rapprochement(Base):
     ecart: Mapped[Decimal] = mapped_column(Numeric(15, 2))
     statut: Mapped[StatutRapprochement] = mapped_column(enum_col(StatutRapprochement), default=StatutRapprochement.EN_COURS)
     commentaire: Mapped[str | None] = mapped_column(String(255))
+    # operation d'ajustement (recette = excedent, depense = manquant) creee pour corriger l'ecart ; a valider comme toute operation
+    id_mouvement_ajustement: Mapped[int | None] = mapped_column(ForeignKey("mouvement_tresorerie.id_mouvement"))
     id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
     date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     compte: Mapped[CompteTresorerie] = relationship(lazy="joined")
+    ajustement: Mapped["MouvementTresorerie | None"] = relationship(lazy="joined", foreign_keys=[id_mouvement_ajustement])
+
+    @property
+    def ajustement_reference(self) -> str | None:
+        return self.ajustement.reference if self.ajustement else None
+
+    @property
+    def ajustement_statut(self) -> str | None:
+        return self.ajustement.statut.value if self.ajustement else None
 
     @property
     def compte_libelle(self) -> str:
@@ -384,3 +414,132 @@ class JournalAudit(Base):
             return json.loads(self.donnees) if self.donnees else None
         except ValueError:
             return None
+
+
+class JetonAgent(Base):
+    """Propositions de l'assistant deja executees : garantit l'usage unique d'un jeton, meme apres un redemarrage
+    ou avec plusieurs processus (avant : memoire du processus, donc rejouable pendant les 15 minutes de validite)."""
+    __tablename__ = "agent_jeton_utilise"
+
+    jti: Mapped[str] = mapped_column(String(40), primary_key=True)
+    id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
+    date_utilisation: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+# ======================= Devis et bons de commande =======================
+class TypeCommande(str, enum.Enum):
+    DEVIS = "DEVIS"                  # non confirme : exclu des previsions par defaut
+    BON_COMMANDE = "BON_COMMANDE"    # engagement ferme : compte dans les previsions
+
+
+class SensCommande(str, enum.Enum):
+    CLIENT = "CLIENT"                # encaissement attendu
+    FOURNISSEUR = "FOURNISSEUR"      # decaissement attendu
+
+
+class StatutCommande(str, enum.Enum):
+    OUVERTE = "OUVERTE"
+    ANNULEE = "ANNULEE"
+
+
+class Commande(Base):
+    """Devis ou bon de commande, client ou fournisseur. Sa part non encore facturee alimente les previsions de tresorerie
+    a la date de paiement prevue ; chaque facture liee (facture.id_commande) en retire le montant : pas de double comptage."""
+    __tablename__ = "commande"
+    __table_args__ = (CheckConstraint("montant > 0", name="ck_commande_montant"),)
+
+    id_commande: Mapped[int] = mapped_column(primary_key=True)
+    reference: Mapped[str] = mapped_column(String(40), unique=True)
+    type_commande: Mapped[TypeCommande] = mapped_column(enum_col(TypeCommande), index=True)
+    sens: Mapped[SensCommande] = mapped_column(enum_col(SensCommande), index=True)
+    numero_document: Mapped[str | None] = mapped_column(String(60))  # numero du devis ou du bon de commande
+    date_commande: Mapped[date] = mapped_column(Date)
+    date_paiement_prevue: Mapped[date] = mapped_column(Date, index=True)
+    montant: Mapped[Decimal] = mapped_column(Numeric(15, 2))
+    description: Mapped[str | None] = mapped_column(String(255))
+    id_categorie: Mapped[int | None] = mapped_column(ForeignKey("categorie.id_categorie"))  # rattache la commande a un budget
+    statut: Mapped[StatutCommande] = mapped_column(enum_col(StatutCommande), default=StatutCommande.OUVERTE, index=True)
+    motif_annulation: Mapped[str | None] = mapped_column(String(255))
+    id_client: Mapped[int | None] = mapped_column(ForeignKey("client.id_client"))
+    id_fournisseur: Mapped[int | None] = mapped_column(ForeignKey("fournisseur.id_fournisseur"))
+    id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
+    date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    client: Mapped[Client | None] = relationship(lazy="joined")
+    fournisseur: Mapped[Fournisseur | None] = relationship(lazy="joined")
+    categorie: Mapped[Categorie | None] = relationship(lazy="joined")
+
+    @property
+    def categorie_libelle(self) -> str | None:
+        return self.categorie.libelle_categorie if self.categorie else None
+
+    @property
+    def tiers_nom(self) -> str:
+        if self.client:
+            return self.client.nom_client
+        return self.fournisseur.nom_fournisseur if self.fournisseur else ""
+
+
+# ======================= Previsions recurrentes (salaires, loyer, abonnements...) =======================
+class FrequenceRecurrence(str, enum.Enum):
+    MENSUEL = "MENSUEL"
+    TRIMESTRIEL = "TRIMESTRIEL"
+    ANNUEL = "ANNUEL"
+
+
+class PrevisionRecurrente(Base):
+    """Regle saisie une seule fois ; le systeme en tire de vraies previsions (table `prevision`) pour les 12 prochains mois."""
+    __tablename__ = "prevision_recurrente"
+    __table_args__ = (CheckConstraint("montant > 0", name="ck_recurrence_montant"),
+                      CheckConstraint("jour_du_mois BETWEEN 1 AND 31", name="ck_recurrence_jour"))
+
+    id_recurrence: Mapped[int] = mapped_column(primary_key=True)
+    libelle: Mapped[str] = mapped_column(String(255))
+    type_prevision: Mapped[TypeMouvement] = mapped_column(enum_col(TypeMouvement))
+    montant: Mapped[Decimal] = mapped_column(Numeric(15, 2))
+    id_categorie: Mapped[int | None] = mapped_column(ForeignKey("categorie.id_categorie"))  # rattache les mois generes a un budget
+    frequence: Mapped[FrequenceRecurrence] = mapped_column(enum_col(FrequenceRecurrence), default=FrequenceRecurrence.MENSUEL)
+    jour_du_mois: Mapped[int] = mapped_column()  # 31 en fevrier => dernier jour du mois
+    date_debut: Mapped[date] = mapped_column(Date)
+    date_fin: Mapped[date | None] = mapped_column(Date)
+    actif: Mapped[bool] = mapped_column(default=True, index=True)
+    id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
+    date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+# ======================= Cloture de periode =======================
+class Cloture(Base):
+    """Verrou de periode : une operation ou un transfert date au plus tard du `date_fin` d'une cloture active ne peut plus etre
+    cree, valide ni annule. Les corrections se font par une ecriture datee apres la cloture. Seule la derniere cloture peut etre
+    rouverte, par le directeur general, avec un motif (trace conservee)."""
+    __tablename__ = "cloture_periode"
+
+    id_cloture: Mapped[int] = mapped_column(primary_key=True)
+    date_fin: Mapped[date] = mapped_column(Date, index=True)           # derniere date verrouillee (incluse)
+    commentaire: Mapped[str | None] = mapped_column(String(255))
+    soldes_json: Mapped[str | None] = mapped_column(String(4000))      # photo des soldes de chaque compte a cette date
+    actif: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
+    date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    motif_reouverture: Mapped[str | None] = mapped_column(String(255))
+    id_utilisateur_reouverture: Mapped[int | None] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
+    date_reouverture: Mapped[datetime | None] = mapped_column(DateTime)
+
+    auteur: Mapped[Utilisateur] = relationship(foreign_keys=[id_utilisateur], lazy="joined")
+
+    @property
+    def utilisateur_nom(self) -> str:
+        return f"{self.auteur.prenom} {self.auteur.nom}"
+
+
+class EcheanceFacture(Base):
+    """Mensualite d'une creance ou dette payable par mois. Pas de colonne « paye » : les paiements de la facture sont imputes
+    a l'echeance la plus ancienne non soldee (services/factures.py)."""
+    __tablename__ = "echeance_facture"
+    __table_args__ = (CheckConstraint("montant > 0", name="ck_echeance_montant"),)
+
+    id_echeance: Mapped[int] = mapped_column(primary_key=True)
+    id_facture: Mapped[int] = mapped_column(ForeignKey("facture.id_facture"), index=True)
+    numero: Mapped[int] = mapped_column()
+    date_echeance: Mapped[date] = mapped_column(Date)
+    montant: Mapped[Decimal] = mapped_column(Numeric(15, 2))

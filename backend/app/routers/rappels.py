@@ -11,7 +11,7 @@ from ..services import emails
 from ..services.audit import journaliser
 
 router = APIRouter(prefix="/rappels", tags=["Rappels par e-mail"])
-ROLES_RAPPELS = (ADMIN, DG, RF)
+ROLES_RAPPELS = (DG, RF)
 
 
 @router.get("/config")

@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -11,12 +11,15 @@ from ..database import get_db
 from ..deps import ADMIN, COMPTABLE, DG, RF, ROLES_VALIDATION, get_current_user, require_roles
 from ..models import (CompteTresorerie, LigneReleve, MouvementTresorerie, Rapprochement,
                       Statut, StatutRapprochement, Transfert, TypeMouvement, Utilisateur)
-from ..schemas import RapprochementIn, RapprochementOut, ValidationRapprochementIn
+from ..models import Categorie, ModePaiement, Nature, Statut, TypeMouvement
+from ..schemas import MouvementIn, RapprochementIn, RapprochementOut, RegularisationIn, ValidationRapprochementIn
+from ..services.cloture import date_verrou
+from .mouvements import creer_mouvement
 from ..services.audit import journaliser
 from ..services.tresorerie import D, solde_compte
 
 router = APIRouter(prefix="/rapprochements", tags=["Rapprochement bancaire et controle de caisse"])
-ROLES_RAPPRO = (ADMIN, DG, RF, COMPTABLE)
+ROLES_RAPPRO = (DG, RF, COMPTABLE)
 TOLERANCE_JOURS = 3
 
 
@@ -160,9 +163,55 @@ def valider(id_rapprochement: int, data: ValidationRapprochementIn, db: Session 
     if r.statut == StatutRapprochement.VALIDE:
         raise HTTPException(400, "Deja valide")
     commentaire = data.commentaire or r.commentaire
-    if r.anomalie and not commentaire:
-        raise HTTPException(400, "Un ecart non nul doit etre justifie par un commentaire")
+    regularise = bool(r.ajustement and r.ajustement.statut != Statut.ANNULE)  # l'ecart a ete corrige par une operation d'ajustement
+    if r.anomalie and not commentaire and not regularise:
+        raise HTTPException(400, "Un ecart non nul doit etre justifie par un commentaire ou regularise")
     r.commentaire = commentaire
     r.statut = StatutRapprochement.VALIDE
     db.commit()
     return r
+
+
+def categorie_ecart(db: Session, nature: Nature) -> Categorie:
+    """Categorie des ajustements d'ecart (creee au premier usage) : excedent = recette, manquant = depense."""
+    nom = "Écart de rapprochement : " + ("excédent" if nature == Nature.RECETTE else "manquant")
+    cat = db.scalar(select(Categorie).where(Categorie.libelle_categorie == nom, Categorie.nature == nature))
+    if not cat:
+        cat = Categorie(libelle_categorie=nom, nature=nature, description="Régularisation des écarts constatés au rapprochement", actif=True)
+        db.add(cat)
+        db.flush()
+    elif not cat.actif:
+        cat.actif = True
+    return cat
+
+
+@router.post("/{id_rapprochement}/regulariser", response_model=RapprochementOut, status_code=201)
+def regulariser(id_rapprochement: int, data: RegularisationIn, db: Session = Depends(get_db),
+                user: Utilisateur = Depends(require_roles(*ROLES_RAPPRO))):
+    """Passe l'ecart en operation d'ajustement : une recette (excedent) ou une depense (manquant) du montant exact de l'ecart,
+    datee du rapprochement. Elle reste a valider comme toute operation : une fois validee, le solde comptable rejoint le solde reel."""
+    r = charger(db, id_rapprochement)
+    if not r.anomalie:
+        raise HTTPException(400, "Aucun ecart a regulariser")
+    if r.ajustement and r.ajustement.statut != Statut.ANNULE:
+        raise HTTPException(400, f"Cet ecart est deja regularise par l'operation {r.ajustement.reference}")
+    if not r.compte.actif:
+        raise HTTPException(400, "Compte inactif")
+    ecart = D(r.ecart)
+    excedent = ecart > 0  # solde reel > solde comptable : de l'argent en plus
+    cat = categorie_ecart(db, Nature.RECETTE if excedent else Nature.DEPENSE)
+    mode = db.scalar(select(ModePaiement).where(func.upper(ModePaiement.libelle_mode) == "ESPECES")) or db.scalar(select(ModePaiement).limit(1))
+    if not mode:
+        raise HTTPException(400, "Aucun mode de paiement defini")
+    id_r = r.id_rapprochement
+    verrou = date_verrou(db)  # periode cloturee : l'ajustement est date le lendemain de la cloture
+    mv = creer_mouvement(db, MouvementIn(
+        date_mouvement=max(r.date_rapprochement, (verrou + timedelta(days=1)) if verrou else r.date_rapprochement), libelle=f"Régularisation de l'écart du rapprochement n°{id_r} ({r.compte.libelle_compte})",
+        montant=abs(ecart), type_mouvement=TypeMouvement.ENCAISSEMENT if excedent else TypeMouvement.DECAISSEMENT,
+        id_compte=r.id_compte, id_categorie=cat.id_categorie, id_mode=mode.id_mode, reference_paiement=f"AJUST-R{id_r}"), user)
+    r = charger(db, id_r)
+    r.id_mouvement_ajustement = mv.id_mouvement
+    if data.commentaire:
+        r.commentaire = data.commentaire
+    db.commit()
+    return charger(db, id_r)

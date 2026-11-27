@@ -4,7 +4,7 @@ import { useAuth } from "./auth.jsx";
 import { Alerte, Badge, Carte, Champ, Chargement, Kpi, Modal, Onglets, PageTete, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate, fmtPct } from "./format.js";
-import { STATUT_FACTURE } from "./libelles.js";
+import { STATUT_FACTURE, champReference } from "./libelles.js";
 
 export default function Factures() {
   const { peut } = useAuth();
@@ -17,6 +17,7 @@ export default function Factures() {
   const [nouvelle, setNouvelle] = useState(null);
   const [ajout, setAjout] = useState(null);
   const [paiement, setPaiement] = useState(null);
+  const [plan, setPlan] = useState(null); // échéancier affiché d'une facture payable par mois
   const [err, setErr] = useState("");
 
   const creance = type === "CREANCE";
@@ -45,7 +46,7 @@ export default function Factures() {
   const creer = async (e) => {
     e.preventDefault(); setErr("");
     try {
-      await api("/factures", { method: "POST", body: { type_facture: type, date_facture: nouvelle.date_facture, date_echeance: nouvelle.date_echeance, montant: String(nouvelle.montant), description: nouvelle.description || null, [cleTiers]: +nouvelle.tiers } });
+      await api("/factures", { method: "POST", body: { type_facture: type, date_facture: nouvelle.date_facture, date_echeance: nouvelle.date_echeance, montant: String(nouvelle.montant), description: nouvelle.description || null, id_categorie: nouvelle.id_categorie ? +nouvelle.id_categorie : null, [cleTiers]: +nouvelle.tiers } });
       ui.succes("Facture enregistrée"); setNouvelle(null); tout();
     } catch (ex) { setErr(ex.message); }
   };
@@ -53,7 +54,7 @@ export default function Factures() {
   const payer = async (e) => {
     e.preventDefault(); setErr("");
     try {
-      await api(`/factures/${paiement.id}/paiements`, { method: "POST", body: { date_mouvement: paiement.date_mouvement, montant: String(paiement.montant), id_compte: +paiement.id_compte, id_mode: +paiement.id_mode, id_categorie: +paiement.id_categorie } });
+      await api(`/factures/${paiement.id}/paiements`, { method: "POST", body: { date_mouvement: paiement.date_mouvement, montant: String(paiement.montant), id_compte: +paiement.id_compte, id_mode: +paiement.id_mode, id_categorie: +paiement.id_categorie, reference_paiement: (paiement.reference_paiement || "").trim() || null } });
       ui.succes("Paiement enregistré en attente de validation"); setPaiement(null); tout();
     } catch (ex) { setErr(ex.message); }
   };
@@ -79,7 +80,10 @@ export default function Factures() {
       <PageTete titre="Créances et dettes" sousTitre="Une facture impayée est une créance ou une dette, pas une recette ni une dépense."
         actions={<>
           <div className="groupe-btn">{["xlsx", "pdf"].map((x) => <button key={x} className="btn btn-secondaire btn-sm" onClick={() => telecharger(`/rapports/factures/export${qs({ type_facture: type, format: x })}`, `factures.${x}`).catch((e) => ui.erreur(e.message))}>{x.toUpperCase()}</button>)}</div>
-          {peut("saisir") && <button className="btn btn-primaire" onClick={() => { setErr(""); setAjout(null); setNouvelle({ date_facture: aujourdhui(), date_echeance: aujourdhui(), montant: "", tiers: "", description: "" }); }}><Icone nom="plus" />Nouvelle facture</button>}
+          {peut("saisir") && (creance
+          ? <a className="btn btn-primaire" href="#/commandes"><Icone nom="plus" />Créer depuis un bon de commande</a>
+          : <><a className="btn btn-secondaire" href="#/commandes">Achat : bon de commande</a>{" "}
+            <button className="btn btn-primaire" onClick={() => { setErr(""); setAjout(null); setNouvelle({ tiers: "", date_facture: aujourdhui(), date_echeance: aujourdhui(), montant: "", description: "", id_categorie: "" }); }}><Icone nom="plus" />Nouvelle dette</button></>)}
         </>} />
 
       <Onglets valeur={type} onChange={(t) => { setType(t); setStatut(""); }} options={[["CREANCE", "Créances clients"], ["DETTE", "Dettes fournisseurs"]]} />
@@ -107,12 +111,13 @@ export default function Factures() {
               const ouverte = f.reste > 0 && !f.annulee;
               return (
                 <tr key={f.id_facture}>
-                  <td>{f.reference}<span className="sous">{fmtDate(f.date_facture)}</span></td><td>{f.tiers_nom}</td>
-                  <td>{fmtDate(f.date_echeance)}{f.en_retard && <span className="sous texte-ko">{f.jours_retard} jour(s) de retard</span>}</td>
+                  <td>{f.reference}<span className="sous">{fmtDate(f.date_facture)}</span></td><td>{f.tiers_nom}{f.categorie_libelle && <span className="sous">{f.categorie_libelle}</span>}{f.mode_reglement === "PAR_MOIS" && <span className="sous">Par mois · {f.echeances.length} mensualités</span>}</td>
+                  <td>{fmtDate(f.date_echeance_courante || f.date_echeance)}{f.mode_reglement === "PAR_MOIS" && Number(f.reste) > 0 && <span className="sous">{fmtAr(f.montant_echeance_courante)} à régler</span>}{f.en_retard && <span className="sous texte-ko">{f.jours_retard} jour(s) de retard</span>}</td>
                   <td className="num">{fmtAr(f.montant)}</td><td className="num">{fmtAr(f.montant_paye)}</td><td className="num"><b>{fmtAr(f.reste)}</b></td>
                   <td><Badge ton={ton}>{lib}</Badge></td>
                   <td className="actions">
-                    {ouverte && peut("saisir") && <button className="btn btn-primaire btn-sm" onClick={() => { setErr(""); setPaiement({ id: f.id_facture, reference: f.reference, tiers: f.tiers_nom, reste: f.reste, date_mouvement: aujourdhui(), montant: f.reste, id_compte: "", id_mode: "", id_categorie: "" }); }}>{creance ? "Encaisser" : "Payer"}</button>}{" "}
+                    {f.mode_reglement === "PAR_MOIS" && <button className="btn btn-lien btn-sm" onClick={() => setPlan(f)}>Échéancier</button>}
+                    {ouverte && peut("saisir") && <button className="btn btn-primaire btn-sm" onClick={() => { setErr(""); setPaiement({ id: f.id_facture, id_commande: f.id_commande, reference: f.reference, tiers: f.tiers_nom, reste: f.reste, date_mouvement: aujourdhui(), montant: f.mode_reglement === "PAR_MOIS" ? f.montant_echeance_courante : f.reste, id_compte: "", id_mode: "", id_categorie: f.id_categorie ? String(f.id_categorie) : "", reference_paiement: "" }); }}>{creance ? "Encaisser" : "Payer"}</button>}{" "}
                     {ouverte && creance && peut("saisir") && <button className="btn btn-lien btn-sm" onClick={() => rappeler(f)}><Icone nom="mail" taille={15} />Rappel</button>}
                     {!f.annulee && Number(f.montant_paye) === 0 && peut("valider") && <button className="btn btn-lien ko btn-sm" onClick={() => annuler(f)}>Annuler</button>}
                   </td>
@@ -138,10 +143,29 @@ export default function Factures() {
                   <button type="button" className="btn btn-secondaire btn-sm" onClick={() => setAjout(null)}>Annuler</button>
                 </div>)}
             </div>)}
+          {!creance && <>
+            <Champ label="Catégorie de la dette" aide="Hors achat : un achat (matériel…) se crée depuis un bon de commande fournisseur" full>
+              <select value={nouvelle.id_categorie} onChange={maj("id_categorie")} required><option value="">Choisir…</option>
+                {ref.categories.filter((c) => c.actif && c.nature === "DEPENSE" && !c.exige_bon_commande).map((c) => <option key={c.id_categorie} value={c.id_categorie}>{c.libelle_categorie}</option>)}</select>
+            </Champ></>}
           <Champ label="Date de la facture"><input type="date" value={nouvelle.date_facture} onChange={maj("date_facture")} required /></Champ>
           <Champ label="Date d'échéance"><input type="date" value={nouvelle.date_echeance} min={nouvelle.date_facture} onChange={maj("date_echeance")} required /></Champ>
           <Champ label="Montant (Ar)"><input type="number" min="0.01" step="0.01" value={nouvelle.montant} onChange={maj("montant")} required /></Champ>
           <Champ label="Description (facultative)"><input value={nouvelle.description} onChange={maj("description")} maxLength={255} /></Champ>
+        </Modal>
+      )}
+
+      {plan && (
+        <Modal titre={`Échéancier ${plan.reference}`} sousTitre={`${plan.tiers_nom} · ${fmtAr(plan.montant)}. Les paiements couvrent d'abord la mensualité la plus ancienne.`} taille="md"
+          onClose={() => setPlan(null)} onSubmit={(e) => { e.preventDefault(); setPlan(null); }} libelleOk="Fermer">
+          <div className="full table-defile"><table className="tableau">
+            <thead><tr><th>N°</th><th>Échéance</th><th className="num">Montant</th><th className="num">Payé</th><th className="num">Reste</th><th>État</th></tr></thead>
+            <tbody>{plan.echeances.map((e) => (
+              <tr key={e.numero}>
+                <td>{e.numero}</td><td>{fmtDate(e.date_echeance)}</td><td className="num">{fmtAr(e.montant)}</td><td className="num">{fmtAr(e.paye)}</td><td className="num">{fmtAr(e.reste)}</td>
+                <td>{Number(e.reste) <= 0 ? <Badge ton="ok">Soldée</Badge> : e.en_retard ? <Badge ton="ko">{e.jours_retard} j de retard</Badge> : Number(e.paye) > 0 ? <Badge ton="info">Partielle</Badge> : <Badge ton="attente">À venir</Badge>}</td>
+              </tr>))}</tbody>
+          </table></div>
         </Modal>
       )}
 
@@ -151,7 +175,12 @@ export default function Factures() {
           <Champ label="Montant (Ar)" aide="Un paiement partiel est possible"><input type="number" min="0.01" step="0.01" max={paiement.reste} value={paiement.montant} onChange={majP("montant")} required /></Champ>
           <Champ label="Compte"><select value={paiement.id_compte} onChange={majP("id_compte")} required><option value="">Choisir…</option>{ref.comptes.map((c) => <option key={c.id_compte} value={c.id_compte}>{c.libelle_compte}</option>)}</select></Champ>
           <Champ label="Mode de paiement"><select value={paiement.id_mode} onChange={majP("id_mode")} required><option value="">Choisir…</option>{ref.modes.map((m) => <option key={m.id_mode} value={m.id_mode}>{m.libelle_mode}</option>)}</select></Champ>
-          <Champ label="Catégorie" full><select value={paiement.id_categorie} onChange={majP("id_categorie")} required><option value="">Choisir…</option>{ref.categories.filter((c) => c.nature === (creance ? "RECETTE" : "DEPENSE") && c.actif).map((c) => <option key={c.id_categorie} value={c.id_categorie}>{c.libelle_categorie}</option>)}</select></Champ>
+          {(() => {
+            const mode = ref.modes.find((m) => String(m.id_mode) === String(paiement.id_mode))?.libelle_mode;
+            const { label, aide, requis } = champReference(mode, creance);
+            return <Champ label={label} aide={aide} full><input value={paiement.reference_paiement} onChange={majP("reference_paiement")} maxLength={80} required={requis} /></Champ>;
+          })()}
+          <Champ label="Catégorie" full><select value={paiement.id_categorie} onChange={majP("id_categorie")} required><option value="">Choisir…</option>{ref.categories.filter((c) => c.nature === (creance ? "RECETTE" : "DEPENSE") && c.actif && (!c.exige_bon_commande || paiement.id_commande)).map((c) => <option key={c.id_categorie} value={c.id_categorie}>{c.libelle_categorie}</option>)}</select></Champ>
           <div className="full"><div className="bandeau info" style={{ marginBottom: 0 }}><Icone nom="info" />Le paiement est créé en attente : le reste n'est réduit qu'après sa validation.</div></div>
         </Modal>
       )}

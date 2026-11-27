@@ -15,9 +15,11 @@ RF = "RESPONSABLE_FINANCIER"
 CAISSIER = "CAISSIER"
 COMPTABLE = "COMPTABLE"
 
-ROLES_VALIDATION = (ADMIN, DG, RF)
-ROLES_VALIDATION_ELEVEE = (ADMIN, DG)
-ROLES_SAISIE = (ADMIN, DG, RF, CAISSIER)
+# L'administrateur gere l'application (utilisateurs, roles, journal), pas l'argent : aucun droit financier.
+# Seul le directeur general valide, y compris ses propres operations (pas de regle « pas d'auto-validation »).
+ROLES_VALIDATION = (DG,)
+ROLES_VALIDATION_ELEVEE = (DG,)
+ROLES_SAISIE = (DG, RF, CAISSIER)
 ROLES_AUDIT = (ADMIN, DG, RF, COMPTABLE)
 
 
@@ -42,3 +44,9 @@ def require_roles(*roles: str):
         return user
 
     return verifier
+
+
+def interdire_admin(user: Utilisateur = Depends(get_current_user)) -> None:
+    """Dependance des routeurs financiers : l'administrateur de l'application n'a pas acces a la tresorerie."""
+    if user.role_libelle == ADMIN:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "L'administrateur gere l'application, pas la tresorerie")

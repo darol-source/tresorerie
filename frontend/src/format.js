@@ -23,3 +23,10 @@ export const aujourdhui = () => isoLocal(new Date());
 export const debutMois = (d = new Date()) => isoLocal(new Date(d.getFullYear(), d.getMonth(), 1));
 export const finMois = (d = new Date()) => isoLocal(new Date(d.getFullYear(), d.getMonth() + 1, 0));
 export const initiales = (u) => `${(u.prenom || "?")[0]}${(u.nom || "")[0] || ""}`.toUpperCase();
+
+// Lendemain d'une date ISO (AAAA-MM-JJ), sans décalage de fuseau : sert à limiter les dates après une clôture de période.
+export const lendemain = (iso) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};

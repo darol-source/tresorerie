@@ -88,10 +88,10 @@ def test_erreurs_renvoyees_au_modele(client, h, faux):
     assert "erreur" in f.appels[1]["messages"][-1]["content"][0]["content"]
 
 
-def test_roles(client, h, faux):
-    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=h).json()}
+def test_roles(client, h, ha, faux):
+    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=ha).json()}
     client.post("/api/utilisateurs", json={"nom": "Compta", "prenom": "Test", "email": "compta@tresorerie.mg",
-                "mot_de_passe": "Motdepasse1", "id_role": roles["COMPTABLE"]}, headers=h)
+                "mot_de_passe": "Motdepasse1", "id_role": roles["COMPTABLE"]}, headers=ha)
     tok = client.post("/api/auth/login", data={"username": "compta@tresorerie.mg", "password": "Motdepasse1"}).json()["access_token"]
     hc = {"Authorization": f"Bearer {tok}"}
 

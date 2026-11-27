@@ -102,9 +102,9 @@ def exporter_mouvements(date_debut: date | None = None, date_fin: date | None = 
         date_debut=date_debut, date_fin=date_fin, type_mouvement=type_mouvement, statut=statut,
         id_compte=id_compte, id_categorie=id_categorie, id_client=None, id_fournisseur=None, q=q,
         skip=0, limit=5000, db=db, _=user)
-    entetes = ["Date", "Reference", "Libelle", "Type", "Categorie", "Compte", "Mode", "Montant", "Statut", "Saisi par"]
+    entetes = ["Date", "Reference", "Libelle", "Type", "Categorie", "Compte", "Mode", "Reference paiement", "Montant", "Statut", "Saisi par"]
     data = [[m.date_mouvement, m.reference, m.libelle, m.type_mouvement.value, m.categorie_libelle, m.compte_libelle,
-             m.mode_libelle, D(m.montant), m.statut.value, m.utilisateur_nom] for m in lignes]
+             m.mode_libelle, m.reference_paiement or "", D(m.montant), m.statut.value, m.utilisateur_nom] for m in lignes]
     journaliser(db, "EXPORT", f"Export {fmt.upper()} du journal des mouvements ({len(data)} ligne(s))", details={"format": fmt, "lignes": len(data)})
     db.commit()
     return exports.reponse(fmt, "Journal des mouvements", [("Mouvements", entetes, data)], "mouvements")

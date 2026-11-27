@@ -1,10 +1,11 @@
+from typing import Literal
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
-from .models import (Nature, PeriodeBudget, Statut, StatutPrevision, StatutRapprochement,
-                     TypeCompte, TypeFacture, TypeMouvement)
+from .models import (FrequenceRecurrence, Nature, PeriodeBudget, SensCommande, Statut, StatutCommande, StatutPrevision, StatutRapprochement,
+                     TypeCommande, TypeCompte, TypeFacture, TypeMouvement)
 
 Montant = Decimal
 
@@ -83,6 +84,14 @@ class CategorieIn(BaseModel):
     libelle_categorie: str = Field(min_length=1, max_length=100)
     nature: Nature
     description: str | None = None
+    exige_bon_commande: bool = False
+    reservee_reglement: bool = False
+
+    @model_validator(mode="after")
+    def _exclusives(self):
+        if self.exige_bon_commande and self.reservee_reglement:
+            raise ValueError("Une categorie ne peut pas etre a la fois categorie d'achat et categorie de reglement de facture")
+        return self
 
 
 class CategorieOut(ORM, CategorieIn):
@@ -131,6 +140,15 @@ class MouvementIn(BaseModel):
     id_client: int | None = None
     id_fournisseur: int | None = None
     id_facture: int | None = None
+    reference_paiement: str | None = Field(default=None, max_length=80)
+
+    @field_validator("reference_paiement", mode="before")
+    @classmethod
+    def _nettoyer_reference(cls, v):
+        if isinstance(v, str):
+            v = " ".join(v.split())  # espaces superflus retires
+            return v or None
+        return v
 
 
 class MouvementOut(ORM):
@@ -142,6 +160,8 @@ class MouvementOut(ORM):
     type_mouvement: TypeMouvement
     statut: Statut
     piece_justificative: str | None
+    reference_paiement: str | None = None
+    id_commande: int | None = None
     id_compte: int
     id_categorie: int
     id_mode: int
@@ -196,6 +216,11 @@ class FactureIn(BaseModel):
     description: str | None = None
     id_client: int | None = None
     id_fournisseur: int | None = None
+    id_commande: int | None = None
+    id_categorie: int | None = None
+    mode_reglement: Literal["UNE_FOIS", "PAR_MOIS"] = "UNE_FOIS"   # PAR_MOIS : plan de mensualites (DG ou responsable financier)
+    nb_mensualites: int | None = Field(default=None, ge=2, le=60)
+    date_premiere_echeance: date | None = None
 
     @model_validator(mode="after")
     def coherence(self):
@@ -219,12 +244,20 @@ class FactureOut(ORM):
     annulee: bool
     id_client: int | None
     id_fournisseur: int | None
+    id_commande: int | None = None
+    id_categorie: int | None = None
+    categorie_libelle: str | None = None
     tiers_nom: str
     montant_paye: Montant = Decimal("0")
     reste: Montant = Decimal("0")
     statut_paiement: str = "NON_PAYEE"
     jours_retard: int = 0
     en_retard: bool = False
+    mode_reglement: str = "UNE_FOIS"
+    echeances: list[dict] = []                      # plan par mois : numero, date, montant, paye, reste, retard
+    date_echeance_courante: date | None = None      # echeance a regler maintenant (la plus ancienne non soldee)
+    montant_echeance_courante: Montant = Decimal("0")
+    numero_echeance_courante: int = 1
 
 
 class PaiementIn(BaseModel):
@@ -234,6 +267,12 @@ class PaiementIn(BaseModel):
     id_mode: int
     id_categorie: int
     libelle: str | None = None
+    reference_paiement: str | None = Field(default=None, max_length=80)
+
+    @field_validator("reference_paiement", mode="before")
+    @classmethod
+    def _nettoyer_reference(cls, v):
+        return (" ".join(v.split()) or None) if isinstance(v, str) else v
 
 
 # ---------- Budgets ----------
@@ -263,6 +302,13 @@ class BudgetOut(ORM):
     depassement: Montant = Decimal("0")
     ecart: Montant = Decimal("0")
     etat: str = "RESPECTE"
+    # engage = reel valide + previsions de depense encore en attente dans la periode (alerte avant le depassement)
+    depenses_prevues: Montant = Decimal("0")
+    depenses_commandes: Montant = Decimal("0")  # bons de commande fournisseur non factures + factures issues de commandes restant a payer
+    engage: Montant = Decimal("0")
+    engage_restant: Montant = Decimal("0")
+    taux_engage: float | None = None
+    risque_depassement: bool = False
 
 
 # ---------- Previsions ----------
@@ -277,6 +323,7 @@ class PrevisionIn(BaseModel):
 
 class PrevisionOut(ORM):
     id_prevision: int
+    id_recurrence: int | None = None
     type_prevision: TypeMouvement
     date_prevue: date
     montant: Montant
@@ -310,6 +357,13 @@ class RapprochementOut(ORM):
     statut: StatutRapprochement
     commentaire: str | None
     anomalie: bool
+    id_mouvement_ajustement: int | None = None
+    ajustement_reference: str | None = None
+    ajustement_statut: str | None = None  # BROUILLON | VALIDE | ANNULE
+
+
+class RegularisationIn(BaseModel):
+    commentaire: str | None = Field(default=None, max_length=255)
 
 
 class ValidationRapprochementIn(BaseModel):
@@ -375,3 +429,126 @@ class JournalOut(ORM):
     reference: str | None
     description: str
     details: dict | None = None
+
+
+# ---------- Devis et bons de commande ----------
+class CommandeIn(BaseModel):
+    type_commande: TypeCommande
+    sens: SensCommande
+    numero_document: str | None = Field(default=None, max_length=60)
+    date_commande: date
+    date_paiement_prevue: date
+    montant: Montant = Field(gt=0, max_digits=15, decimal_places=2)
+    description: str | None = Field(default=None, max_length=255)
+    id_categorie: int | None = None
+    id_client: int | None = None
+    id_fournisseur: int | None = None
+
+    @model_validator(mode="after")
+    def coherence(self):
+        if self.sens == SensCommande.CLIENT:
+            if not self.id_client:
+                raise ValueError("Une commande client necessite un client")
+            self.id_fournisseur = None
+        else:
+            if not self.id_fournisseur:
+                raise ValueError("Une commande fournisseur necessite un fournisseur")
+            self.id_client = None
+        if self.date_paiement_prevue < self.date_commande:
+            raise ValueError("Le paiement prevu ne peut pas preceder la date de la commande")
+        self.numero_document = (self.numero_document or "").strip() or None
+        return self
+
+
+class CommandeOut(ORM):
+    id_commande: int
+    reference: str
+    type_commande: TypeCommande
+    sens: SensCommande
+    numero_document: str | None
+    date_commande: date
+    date_paiement_prevue: date
+    montant: Montant
+    description: str | None
+    id_categorie: int | None = None
+    categorie_libelle: str | None = None
+    statut: StatutCommande
+    motif_annulation: str | None
+    id_client: int | None
+    id_fournisseur: int | None
+    tiers_nom: str
+    montant_facture: Montant = Decimal("0")
+    reste_a_facturer: Montant = Decimal("0")
+    statut_facturation: str = "A_FACTURER"  # DEVIS | A_FACTURER | PARTIELLE | FACTUREE | ENCAISSEE | ANNULEE
+    montant_encaisse: Montant = Decimal("0")        # regle en une fois par une recette validee
+    recette_enregistree: bool = False                # un reglement en une fois (meme a valider) est deja lie a la commande
+    avertissement: str | None = None                 # ex. budget depasse par ce bon de commande fournisseur
+
+
+# ---------- Previsions recurrentes ----------
+class PrevisionRecurrenteIn(BaseModel):
+    libelle: str = Field(min_length=1, max_length=255)
+    type_prevision: TypeMouvement
+    montant: Montant = Field(gt=0, max_digits=15, decimal_places=2)
+    id_categorie: int | None = None
+    frequence: FrequenceRecurrence = FrequenceRecurrence.MENSUEL
+    jour_du_mois: int = Field(ge=1, le=31)
+    date_debut: date
+    date_fin: date | None = None
+
+    @model_validator(mode="after")
+    def coherence(self):
+        if self.date_fin and self.date_fin < self.date_debut:
+            raise ValueError("La date de fin ne peut pas preceder la date de debut")
+        return self
+
+
+class PrevisionRecurrenteOut(ORM):
+    id_recurrence: int
+    libelle: str
+    type_prevision: TypeMouvement
+    montant: Montant
+    id_categorie: int | None = None
+    categorie_libelle: str | None = None
+    frequence: FrequenceRecurrence
+    jour_du_mois: int
+    date_debut: date
+    date_fin: date | None
+    actif: bool
+    nb_a_venir: int = 0
+    prochaine_date: date | None = None
+
+
+class EncaissementCommandeIn(BaseModel):
+    id_compte: int
+    id_mode: int
+    id_categorie: int | None = None
+    reference_paiement: str | None = Field(default=None, max_length=80)
+    date_mouvement: date | None = None
+
+    @field_validator("reference_paiement", mode="before")
+    @classmethod
+    def _nettoyer(cls, v):
+        return (" ".join(v.split()) or None) if isinstance(v, str) else v
+
+
+# ---------- Cloture de periode ----------
+class ClotureIn(BaseModel):
+    date_fin: date
+    commentaire: str | None = Field(default=None, max_length=255)
+
+
+class ReouvertureIn(BaseModel):
+    motif: str = Field(min_length=3, max_length=255)
+
+
+class ClotureOut(ORM):
+    id_cloture: int
+    date_fin: date
+    commentaire: str | None
+    actif: bool
+    utilisateur_nom: str
+    date_creation: datetime
+    motif_reouverture: str | None
+    date_reouverture: datetime | None
+    soldes: list[dict] = []   # photo des soldes par compte a la date de cloture

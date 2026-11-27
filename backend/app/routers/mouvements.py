@@ -4,10 +4,11 @@ from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..services.cloture import verifier_periode_ouverte
 from ..database import get_db
 from ..deps import (ROLES_SAISIE, ROLES_VALIDATION, ROLES_VALIDATION_ELEVEE,
                     get_current_user, require_roles)
@@ -21,20 +22,44 @@ from ..services.tresorerie import D, generer_reference, solde_compte
 router = APIRouter(prefix="/mouvements", tags=["Recettes et depenses"])
 
 EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
+MODES_SANS_REFERENCE = {"ESPECES"}  # tout autre mode laisse une trace chez un tiers (operateur, banque) : reference exigee pour une recette
 
 
-def verifier_references(db: Session, data: MouvementIn) -> None:
+def verifier_references(db: Session, data: MouvementIn, id_courant: int | None = None, id_commande: int | None = None) -> None:
     compte = db.get(CompteTresorerie, data.id_compte)
     if not compte or not compte.actif:
         raise HTTPException(400, "Compte inexistant ou inactif")
     categorie = db.get(Categorie, data.id_categorie)
     if not categorie or not categorie.actif:
         raise HTTPException(400, "Categorie inexistante ou inactive")
+    if categorie.reservee_reglement and not data.id_facture:
+        raise HTTPException(400, "Cette categorie est reservee au reglement d'une creance ou d'une dette : utilisez Encaisser ou Payer sur la facture")
     attendue = Nature.RECETTE if data.type_mouvement == TypeMouvement.ENCAISSEMENT else Nature.DEPENSE
     if categorie.nature != attendue:
         raise HTTPException(400, f"La categorie doit etre de nature {attendue.value}")
-    if not db.get(ModePaiement, data.id_mode):
+    verifier_periode_ouverte(db, data.date_mouvement)
+    mode = db.get(ModePaiement, data.id_mode)
+    if not mode:
         raise HTTPException(400, "Mode de paiement inconnu")
+    if (data.type_mouvement == TypeMouvement.ENCAISSEMENT and not data.reference_paiement
+            and mode.libelle_mode.upper() not in MODES_SANS_REFERENCE):
+        raise HTTPException(400, f"La reference du paiement est obligatoire pour une recette par {mode.libelle_mode.replace('_', ' ').lower()}")
+    cat = db.get(Categorie, data.id_categorie)
+    if cat and cat.exige_bon_commande:  # achats (depenses) et ventes (recettes) passent obligatoirement par un bon de commande
+        facture = db.get(Facture, data.id_facture) if data.id_facture else None
+        if not id_commande and not (facture and facture.id_commande):
+            if data.type_mouvement == TypeMouvement.DECAISSEMENT:
+                raise HTTPException(400, f"La categorie « {cat.libelle_categorie} » exige un bon de commande fournisseur : payez une dette issue d'un bon, "
+                                         "ou utilisez Decaisser sur le bon de commande")
+            raise HTTPException(400, f"La categorie « {cat.libelle_categorie} » exige un bon de commande client : encaissez une creance issue d'un bon, "
+                                     "ou utilisez Encaisser sur le bon de commande")
+    if data.reference_paiement:
+        existante = db.scalar(select(MouvementTresorerie).where(
+            func.lower(MouvementTresorerie.reference_paiement) == data.reference_paiement.lower(),
+            MouvementTresorerie.statut != Statut.ANNULE,
+            *([MouvementTresorerie.id_mouvement != id_courant] if id_courant else [])).limit(1))
+        if existante:
+            raise HTTPException(400, f"Cette reference de paiement est deja utilisee par l'operation {existante.reference}")
     if data.id_facture:
         facture = db.get(Facture, data.id_facture)
         if not facture or facture.annulee:
@@ -83,16 +108,16 @@ def lister(
         if valeur is not None:
             stmt = stmt.where(condition)
     if q:
-        stmt = stmt.where(M.libelle.ilike(f"%{q}%") | M.reference.ilike(f"%{q}%"))
+        stmt = stmt.where(M.libelle.ilike(f"%{q}%") | M.reference.ilike(f"%{q}%") | M.reference_paiement.ilike(f"%{q}%"))
     return db.scalars(stmt.offset(skip).limit(limit)).unique().all()
 
 
-def creer_mouvement(db: Session, data: MouvementIn, user: Utilisateur) -> MouvementTresorerie:
-    verifier_references(db, data)
+def creer_mouvement(db: Session, data: MouvementIn, user: Utilisateur, id_commande: int | None = None) -> MouvementTresorerie:
+    verifier_references(db, data, None, id_commande)
     prefixe = "REC" if data.type_mouvement == TypeMouvement.ENCAISSEMENT else "DEP"
     mv = MouvementTresorerie(
         **data.model_dump(), reference=generer_reference(prefixe),
-        statut=Statut.BROUILLON, id_utilisateur=user.id_utilisateur,
+        statut=Statut.BROUILLON, id_utilisateur=user.id_utilisateur, id_commande=id_commande,
     )
     db.add(mv)
     db.commit()
@@ -110,7 +135,7 @@ def modifier(id_mouvement: int, data: MouvementIn, db: Session = Depends(get_db)
     mv = charger(db, id_mouvement)
     if mv.statut != Statut.BROUILLON:
         raise HTTPException(400, "Seul un mouvement non valide peut etre modifie")
-    verifier_references(db, data)
+    verifier_references(db, data, id_mouvement, mv.id_commande)
     for champ, valeur in data.model_dump().items():
         setattr(mv, champ, valeur)
     db.commit()
@@ -122,6 +147,7 @@ def valider(id_mouvement: int, db: Session = Depends(get_db), user: Utilisateur 
     mv = charger(db, id_mouvement)
     if mv.statut != Statut.BROUILLON:
         raise HTTPException(400, "Seul un brouillon peut etre valide")
+    verifier_periode_ouverte(db, mv.date_mouvement, "valider")
     autorises = ROLES_VALIDATION
     if mv.type_mouvement == TypeMouvement.DECAISSEMENT and D(mv.montant) > settings.seuil_validation_directeur:
         autorises = ROLES_VALIDATION_ELEVEE
@@ -153,6 +179,7 @@ def annuler(id_mouvement: int, data: AnnulationIn, db: Session = Depends(get_db)
     mv = charger(db, id_mouvement)
     if mv.statut == Statut.ANNULE:
         raise HTTPException(400, "Deja annule")
+    verifier_periode_ouverte(db, mv.date_mouvement, "annuler")
     if user.role_libelle not in ROLES_VALIDATION and mv.id_utilisateur != user.id_utilisateur:
         raise HTTPException(403, "Permission insuffisante")
     if mv.statut == Statut.VALIDE and mv.type_mouvement == TypeMouvement.ENCAISSEMENT:

@@ -3,7 +3,7 @@ import { api } from "./api";
 import { useAuth } from "./auth.jsx";
 import { Alerte, Badge, Carte, Champ, Chargement, Modal, PageTete, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
-import { aujourdhui, fmtAr, fmtDate } from "./format.js";
+import { aujourdhui, fmtAr, fmtDate, lendemain } from "./format.js";
 import { STATUT_MV } from "./libelles.js";
 
 const vide = () => ({ id_compte_source: "", id_compte_destination: "", montant: "", date_transfert: aujourdhui(), motif: "" });
@@ -11,6 +11,8 @@ const vide = () => ({ id_compte_source: "", id_compte_destination: "", montant: 
 export default function Transferts() {
   const { peut } = useAuth();
   const ui = useUI();
+  const { donnees: etatCloture } = useChargement(() => api("/clotures/etat"), []);
+  const verrou = etatCloture?.verrou; // dernière date verrouillée par une clôture de période
   const { donnees, chargement, erreur, recharger } = useChargement(() => api("/transferts"), []);
   const [comptes, setComptes] = useState([]);
   const [form, setForm] = useState(null);
@@ -74,7 +76,7 @@ export default function Transferts() {
           <Champ label="Montant (Ar)" aide={source ? `Disponible : ${fmtAr(source.solde_actuel)}` : undefined}>
             <input type="number" min="0.01" step="0.01" max={source ? source.solde_actuel : undefined} value={form.montant} onChange={maj("montant")} required />
           </Champ>
-          <Champ label="Date"><input type="date" value={form.date_transfert} onChange={maj("date_transfert")} required /></Champ>
+          <Champ label="Date" aide={verrou ? `Périodes clôturées jusqu'au ${fmtDate(verrou)}` : undefined}><input type="date" value={form.date_transfert} min={verrou ? lendemain(verrou) : undefined} onChange={maj("date_transfert")} required /></Champ>
           <Champ label="Motif (facultatif)" full><input value={form.motif} onChange={maj("motif")} maxLength={255} /></Champ>
         </Modal>
       )}

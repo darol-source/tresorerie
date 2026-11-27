@@ -56,9 +56,9 @@ def _date(d: date) -> str:
 # ---------------------------------------------------------------- contenu
 def construire(f: FactureOut, client: Client, etape: int) -> tuple[str, str, str]:
     """Retourne (objet, texte, html). etape < 0 : avant echeance ; 0 : jour J ; > 0 : retard."""
-    ech = _date(f.date_echeance)
+    ech = _date(f.date_echeance_courante or f.date_echeance)
     if etape < 0:
-        jours = (f.date_echeance - date.today()).days
+        jours = ((f.date_echeance_courante or f.date_echeance) - date.today()).days
         objet = f"Rappel : facture {f.reference} à échéance le {ech}"
         intro = f"Nous vous rappelons que la facture ci-dessous arrive à échéance le {ech}" + (f" (dans {jours} jour(s))." if jours > 0 else ".")
         cloture = "Nous vous remercions de bien vouloir procéder à son règlement dans les délais."
@@ -76,6 +76,7 @@ def construire(f: FactureOut, client: Client, etape: int) -> tuple[str, str, str
     lignes = [
         ("Facture", f.reference), ("Date de la facture", _date(f.date_facture)), ("Échéance", ech),
         ("Montant de la facture", _ar(f.montant)), ("Déjà réglé", _ar(f.montant_paye)), ("Reste à payer", _ar(f.reste)),
+        *([("Mensualité à régler", _ar(f.montant_echeance_courante))] if f.mode_reglement == "PAR_MOIS" else []),
     ]
     signature = "\n".join(x for x in (settings.societe_nom, settings.societe_contact) if x)
     texte = (f"Bonjour {client.nom_client},\n\n{intro}\n\n"
@@ -137,10 +138,10 @@ def planifier(db: Session, aujourdhui: date | None = None) -> tuple[list[dict], 
     for f in factures_ouvertes(db):
         if f.type_facture != TypeFacture.CREANCE or not f.id_client:
             continue
-        etape = etape_courante((aujourdhui - f.date_echeance).days, offsets)
+        etape = etape_courante((aujourdhui - (f.date_echeance_courante or f.date_echeance)).days, offsets)
         if etape is None:
             continue
-        cle = f"{f.id_facture}:S{etape}"
+        cle = f"{f.id_facture}:S{etape}" if f.mode_reglement != "PAR_MOIS" else f"{f.id_facture}:E{f.numero_echeance_courante}:S{etape}"  # un rappel par mensualite
         if db.scalar(select(RappelEmail.id_rappel).where(RappelEmail.cle_unique == cle)):
             continue  # deja envoye (ou en cours d'envoi) pour cette etape
         client = db.get(Client, f.id_client)
@@ -202,7 +203,7 @@ def envoyer_manuel(db: Session, id_facture: int, id_utilisateur: int) -> RappelE
     email = (client.email or "").strip() if client else ""
     if "@" not in email:
         raise HTTPException(400, "Ce client n'a pas d'adresse e-mail : ajoutez-la dans Clients et fournisseurs")
-    jours = (date.today() - f.date_echeance).days
+    jours = (date.today() - (f.date_echeance_courante or f.date_echeance)).days
     etape = -1 if jours < 0 else 0 if jours == 0 else 1
     objet, texte, page = construire(f, client, etape)
     reel, prefixe = destination(email)

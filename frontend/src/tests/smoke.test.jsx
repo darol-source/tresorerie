@@ -55,7 +55,8 @@ const DONNEES = {
   ],
   "GET /journal/filtres": { utilisateurs: [{ id: 1, nom: "Super Admin" }], actions: ["CONNEXION_ECHEC", "MOUVEMENT_VALIDE"] },
   "GET /agent/statut": { actif: true, modele: "qwen2.5:7b", local: true, fournisseur: "ollama", detail: "" },
-  "POST /agent/chat": { reponse: "Votre trésorerie est saine.", propositions: [{ token: "jeton", action: "client", description: "Créer le client Société Test" }] },
+  "POST /agent/chat": { reponse: "Votre trésorerie est saine.", propositions: [{ token: "jeton", action: "client", description: "Créer le client Société Test" }],
+                        liens: [{ page: "factures", libelle: "Ouvrir Créances et dettes" }] },
   "POST /agent/executer": { message: "Client Société Test créé." },
   "POST /mouvements": mv(9, "ENCAISSEMENT", "BROUILLON", 5000),
   "POST /mouvements/3/valider": mv(3, "DECAISSEMENT", "VALIDE", 100000),
@@ -213,11 +214,14 @@ describe("actions", () => {
     fireEvent.change(screen.getByLabelText("Votre question"), { target: { value: "Quel est mon solde ?" } });
     fireEvent.click(screen.getByRole("button", { name: /Envoyer/ }));
     await screen.findByText("Votre trésorerie est saine.");
+    expect(screen.getByRole("button", { name: "Ouvrir Créances et dettes" })).toBeTruthy();  // bouton de navigation sous la réponse
     expect(screen.getByText("Créer le client Société Test")).toBeTruthy();
     expect(appels.some((a) => a.cle === "POST /agent/executer")).toBe(false);   // rien avant confirmation
     fireEvent.click(screen.getByRole("button", { name: "Confirmer" }));
     await screen.findByText("Client Société Test créé.");
     expect(appels.find((a) => a.cle === "POST /agent/executer").corps).toEqual({ token: "jeton" });
+    fireEvent.click(screen.getByRole("button", { name: "Ouvrir Créances et dettes" }));  // en dernier : la navigation quitte l'assistant
+    expect(window.location.hash).toBe("#/factures");
   });
 
   it("affiche l'écran de connexion sans jeton", async () => {

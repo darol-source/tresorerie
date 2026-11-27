@@ -5,7 +5,7 @@ import { fmtDateHeure } from "./format.js";
 
 const TYPES = {
   SOLDE_FAIBLE: ["alerte", "ko", "Solde faible"], FACTURE_RETARD: ["factures", "ko", "Retard"], FACTURE_ECHEANCE: ["factures", "attente", "Échéance"],
-  BUDGET_DEPASSE: ["budgets", "ko", "Budget"], EN_ATTENTE: ["validations", "attente", "Validation"], OPERATION_VALIDEE: ["check", "ok", "Validée"], OPERATION_REFUSEE: ["alerte", "ko", "Refusée"],
+  BUDGET_DEPASSE: ["budgets", "ko", "Budget"], BUDGET_A_SURVEILLER: ["budgets", "attente", "Budget"], EN_ATTENTE: ["validations", "attente", "Validation"], OPERATION_VALIDEE: ["check", "ok", "Validée"], OPERATION_REFUSEE: ["alerte", "ko", "Refusée"],
 };
 
 export default function Notifications({ rafraichir }) {

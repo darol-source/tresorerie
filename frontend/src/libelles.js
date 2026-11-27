@@ -8,6 +8,7 @@ export const TYPE_COMPTE = { CAISSE: "Caisse", BANQUE: "Banque", MOBILE_MONEY: "
 // [libellé, ton]
 export const STATUT_MV = { BROUILLON: ["En attente", "attente"], VALIDE: ["Validé", "ok"], ANNULE: ["Annulé", "ko"] };
 export const STATUT_FACTURE = { NON_PAYEE: ["Non payée", "attente"], PARTIELLE: ["Partielle", "info"], PAYEE: ["Payée", "ok"], ANNULEE: ["Annulée", "ko"] };
+export const STATUT_COMMANDE = { DEVIS: ["Devis", "attente"], A_FACTURER: ["À facturer", "attente"], PARTIELLE: ["Partiellement facturée", "info"], FACTUREE: ["Facturée", "ok"], ENCAISSEE: ["Encaissée", "ok"], ANNULEE: ["Annulée", "ko"] };
 export const STATUT_RAPPRO = { EN_COURS: ["En cours", "attente"], VALIDE: ["Validé", "ok"] };
 export const STATUT_ENVOI = { ENVOYE: ["Envoyé", "ok"], ECHEC: ["Échec", "ko"], EN_COURS: ["En cours", "attente"] };
 export const BUDGET_ETAT = { RESPECTE: ["Respecté", "ok"], EXACT: ["Atteint", "info"], DEPASSE: ["Dépassé", "ko"] };
@@ -15,7 +16,7 @@ export const BUDGET_ETAT = { RESPECTE: ["Respecté", "ok"], EXACT: ["Atteint", "
 // ---- journal d'activité ----
 export const ENTITES_LIB = {
   UTILISATEUR: "Utilisateur", COMPTE: "Compte", CATEGORIE: "Catégorie", CLIENT: "Client", FOURNISSEUR: "Fournisseur", MOUVEMENT: "Opération",
-  TRANSFERT: "Transfert", FACTURE: "Facture", BUDGET: "Budget", PREVISION: "Prévision", RAPPROCHEMENT: "Rapprochement",
+  TRANSFERT: "Transfert", FACTURE: "Facture", COMMANDE: "Commande", CLOTURE: "Clôture", RECURRENCE: "Prévision récurrente", BUDGET: "Budget", PREVISION: "Prévision", RAPPROCHEMENT: "Rapprochement",
 };
 const VERBES = {
   CREE: ["Création", "ok"], MODIFIE: ["Modification", "info"], VALIDE: ["Validation", "ok"], ANNULE: ["Annulation", "ko"], SUPPRIME: ["Suppression", "ko"],
@@ -37,4 +38,19 @@ export const CHAMPS_LIB = {
   libelle_categorie: "Nom", nature: "Nature", description: "Description", date_transfert: "Date", motif: "Motif", id_compte_source: "Compte source (n°)", id_compte_destination: "Compte destinataire (n°)",
   type_facture: "Type", date_facture: "Date de facture", date_echeance: "Échéance", annulee: "Annulée", montant_previsionnel: "Montant prévisionnel", periode: "Période", date_debut: "Début", date_fin: "Fin",
   type_prevision: "Type", date_prevue: "Date prévue", date_rapprochement: "Date", solde_reference: "Solde réel / relevé", solde_comptable: "Solde comptable", ecart: "Écart", commentaire: "Commentaire",
+};
+
+// Champ « référence du paiement » : intitulé et obligation selon le mode. Obligatoire pour une recette hors espèces
+// (le serveur applique la même règle ; ceci ne sert qu'à guider la saisie).
+export const champReference = (mode, recette = true) => {
+  const m = (mode || "").toUpperCase();
+  const requis = recette && !!m && m !== "ESPECES";
+  const base = m === "MOBILE_MONEY" ? "Référence Mvola / Orange Money / Airtel Money"
+    : m === "VIREMENT" ? "Référence bancaire (virement)"
+    : m === "CHEQUE" ? "Numéro du chèque" : "Référence du paiement";
+  return {
+    label: requis ? base : `${base} (facultatif)`,
+    aide: requis ? "À copier depuis le SMS de l'opérateur ou le relevé de la banque" : "N° de reçu ou de transaction, pour retrouver le paiement",
+    requis,
+  };
 };

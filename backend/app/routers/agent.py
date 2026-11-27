@@ -63,8 +63,4 @@ def chat(data: ChatIn, db: Session = Depends(get_db), user: Utilisateur = Depend
 
 @router.post("/executer")
 def executer(data: ExecutionIn, db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
-    db.info["audit_source"] = "assistant"
-    try:
-        return agent.executer_action(db, user, data.token)
-    finally:
-        db.info.pop("audit_source", None)
+    return agent.executer_action(db, user, data.token)

@@ -58,13 +58,13 @@ def test_une_action_refusee_ne_laisse_aucune_trace(client, h, ref):
     assert total() == avant
 
 
-def test_mot_de_passe_jamais_journalise(client, h):
-    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=h).json()}
-    u = client.post("/api/utilisateurs", json={"nom": "Audit", "prenom": "Test", "email": "audit@societe.mg", "mot_de_passe": "Secret12345", "id_role": roles["CAISSIER"]}, headers=h).json()
-    client.put(f"/api/utilisateurs/{u['id_utilisateur']}/mot-de-passe", json={"mot_de_passe": "AutreSecret999"}, headers=h)
-    client.put(f"/api/utilisateurs/{u['id_utilisateur']}", json={"id_role": roles["COMPTABLE"]}, headers=h)
-    client.put(f"/api/utilisateurs/{u['id_utilisateur']}/desactiver", headers=h)
-    lignes = journal(client, h, entite="UTILISATEUR", id_entite=u["id_utilisateur"])
+def test_mot_de_passe_jamais_journalise(client, ha):
+    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=ha).json()}
+    u = client.post("/api/utilisateurs", json={"nom": "Audit", "prenom": "Test", "email": "audit@societe.mg", "mot_de_passe": "Secret12345", "id_role": roles["CAISSIER"]}, headers=ha).json()
+    client.put(f"/api/utilisateurs/{u['id_utilisateur']}/mot-de-passe", json={"mot_de_passe": "AutreSecret999"}, headers=ha)
+    client.put(f"/api/utilisateurs/{u['id_utilisateur']}", json={"id_role": roles["COMPTABLE"]}, headers=ha)
+    client.put(f"/api/utilisateurs/{u['id_utilisateur']}/desactiver", headers=ha)
+    lignes = journal(client, ha, entite="UTILISATEUR", id_entite=u["id_utilisateur"])
     assert [l["action"] for l in lignes] == ["UTILISATEUR_DESACTIVE", "ROLE_MODIFIE", "MOT_DE_PASSE_MODIFIE", "UTILISATEUR_CREE"]
     assert "CAISSIER → COMPTABLE" in lignes[1]["description"]
     brut = json.dumps(lignes)
@@ -87,10 +87,10 @@ def test_connexions_exports_et_assistant(client, h):
     assert ligne["description"].endswith("via l'assistant") and ligne["utilisateur_nom"] == "Super Admin"
 
 
-def test_filtres_recherche_droits_et_export(client, h):
-    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=h).json()}
+def test_filtres_recherche_droits_et_export(client, h, ha):
+    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=ha).json()}
     for nom, role in (("caissier.j@societe.mg", "CAISSIER"), ("comptable.j@societe.mg", "COMPTABLE")):
-        client.post("/api/utilisateurs", json={"nom": "J", "prenom": role, "email": nom, "mot_de_passe": "Motdepasse1", "id_role": roles[role]}, headers=h)
+        client.post("/api/utilisateurs", json={"nom": "J", "prenom": role, "email": nom, "mot_de_passe": "Motdepasse1", "id_role": roles[role]}, headers=ha)
     tok = lambda e: {"Authorization": "Bearer " + client.post("/api/auth/login", data={"username": e, "password": "Motdepasse1"}).json()["access_token"]}
     assert client.get("/api/journal", headers=tok("caissier.j@societe.mg")).status_code == 403          # le caissier ne lit pas le journal
     assert client.get("/api/journal", headers=tok("comptable.j@societe.mg")).status_code == 200         # le comptable, si

@@ -3,11 +3,13 @@ export const SEUIL_VALIDATION = 500000;
 
 const A = "ADMINISTRATEUR", DG = "DIRECTEUR_GENERAL", RF = "RESPONSABLE_FINANCIER", CAISSIER = "CAISSIER", COMPTABLE = "COMPTABLE";
 const REGLES = {
-  saisir: [A, DG, RF, CAISSIER],
-  valider: [A, DG, RF],
-  validerEleve: [A, DG],
-  gerer: [A, DG, RF],
-  rapprocher: [A, DG, RF, COMPTABLE],
+  // L'administrateur gère l'application (utilisateurs, journal), pas l'argent. Seul le directeur général valide.
+  financier: [DG, RF, CAISSIER, COMPTABLE],
+  saisir: [DG, RF, CAISSIER],
+  valider: [DG],
+  validerEleve: [DG],
+  gerer: [DG, RF],
+  rapprocher: [DG, RF, COMPTABLE],
   auditer: [A, DG, RF, COMPTABLE],
   administrer: [A],
 };

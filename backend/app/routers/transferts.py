@@ -8,6 +8,8 @@ from ..models import CompteTresorerie, Statut, Transfert, Utilisateur
 from ..schemas import AnnulationIn, TransfertIn, TransfertOut
 from ..services.tresorerie import D, generer_reference, solde_compte
 
+from ..services.cloture import verifier_periode_ouverte
+
 router = APIRouter(prefix="/transferts", tags=["Transferts de fonds"])
 
 
@@ -28,6 +30,7 @@ def lister(db: Session = Depends(get_db), _=Depends(get_current_user)):
 
 @router.post("", response_model=TransfertOut, status_code=201)
 def creer(data: TransfertIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(*ROLES_SAISIE))):
+    verifier_periode_ouverte(db, data.date_transfert)
     if data.id_compte_source == data.id_compte_destination:
         raise HTTPException(400, "Les comptes source et destination doivent etre differents")
     comptes = verrouiller(db, data.id_compte_source, data.id_compte_destination)
@@ -56,6 +59,7 @@ def annuler(id_transfert: int, data: AnnulationIn, db: Session = Depends(get_db)
         raise HTTPException(404, "Transfert introuvable")
     if transfert.statut == Statut.ANNULE:
         raise HTTPException(400, "Deja annule")
+    verifier_periode_ouverte(db, transfert.date_transfert, "annuler")
     comptes = verrouiller(db, transfert.id_compte_source, transfert.id_compte_destination)
     if solde_compte(db, comptes[transfert.id_compte_destination]) < D(transfert.montant):
         raise HTTPException(400, "Annulation impossible : le solde du compte destinataire deviendrait negatif")

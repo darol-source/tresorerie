@@ -2,6 +2,8 @@ import os
 
 os.environ.setdefault("ENVIRONNEMENT", "test")
 os.environ["DATABASE_URL"] = "sqlite:///./test_tresorerie.db"
+os.environ.setdefault("DETTE_SUR_COMMANDE", "false")
+os.environ.setdefault("CREANCE_SUR_COMMANDE", "false")  # les anciens tests creent des creances libres ; test_n active la regle
 if os.path.exists("test_tresorerie.db"):
     os.remove("test_tresorerie.db")
 
@@ -20,11 +22,32 @@ def client():
         yield c
 
 
+def _entetes(client, email, mdp):
+    r = client.post("/api/auth/login", data={"username": email, "password": mdp})
+    return r, {"Authorization": f"Bearer {r.json().get('access_token')}"}
+
+
 @pytest.fixture(scope="session")
-def h(client):
-    r = client.post("/api/auth/login", data={"username": "admin@tresorerie.mg", "password": "Admin123!"})
+def ha(client):
+    """Administrateur : gere les utilisateurs et le journal, aucun droit financier."""
+    r, entetes = _entetes(client, "admin@tresorerie.mg", "Admin123!")
     assert r.status_code == 200
-    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+    return entetes
+
+
+@pytest.fixture(scope="session")
+def h(client, ha):
+    """Directeur general, seul valideur. Il porte le nom « Super Admin » pour que les anciens tests (journal) restent valables."""
+    email, mdp = "dg.test@tresorerie.mg", "Motdepasse1"
+    r, entetes = _entetes(client, email, mdp)
+    if r.status_code != 200:
+        roles = {x["libelle_role"]: x["id_role"] for x in client.get("/api/roles", headers=ha).json()}
+        c = client.post("/api/utilisateurs", json={"nom": "Admin", "prenom": "Super", "email": email, "mot_de_passe": mdp,
+                                                   "id_role": roles["DIRECTEUR_GENERAL"]}, headers=ha)
+        assert c.status_code == 201, c.text
+        r, entetes = _entetes(client, email, mdp)
+    assert r.status_code == 200
+    return entetes
 
 
 @pytest.fixture(scope="session")

@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     algorithm: str = "HS256"
     access_token_minutes: int = 480
     seuil_validation_directeur: Decimal = Decimal("500000")
+    # Une creance ne se cree qu'a partir d'un bon de commande confirme (desactivable : ancien comportement, utile aux anciens tests)
+    creance_sur_commande: bool = True
+    # Idem pour les dettes fournisseurs : une dette naît d'un bon de commande fournisseur confirme
+    dette_sur_commande: bool = True
     cors_origins: str = "http://localhost:5173"
     upload_dir: str = "uploads"
     taille_max_fichier: int = 5 * 1024 * 1024
@@ -34,7 +38,7 @@ class Settings(BaseSettings):
     rappels_pause_secondes: float = 0.3
     rappels_max_par_execution: int = 100
     email_test_destinataire: str = ""  # si renseigne, TOUS les e-mails sont envoyes a cette adresse
-    agent_provider: str = "anthropic"  # integre | ollama | openai | anthropic
+    agent_provider: str = "anthropic"  # integre | ollama | openai | gemini | anthropic
     agent_repli_integre: bool = True  # si le modèle d'IA ne répond pas, l'assistant intégré répond à sa place
     agent_timeout: int = 180
     ollama_url: str = "http://localhost:11434"
@@ -45,6 +49,8 @@ class Settings(BaseSettings):
     openai_model: str = ""
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
     agent_max_tours: int = 6
     agent_requetes_par_10min: int = 30
 

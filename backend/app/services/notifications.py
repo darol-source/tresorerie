@@ -44,9 +44,14 @@ def generer_alertes(db: Session, id_utilisateur: int, valideur: bool) -> None:
 
     for b in db.scalars(select(Budget).where(Budget.actif.is_(True), Budget.date_debut <= aujourdhui,
                                              Budget.date_fin >= aujourdhui)).unique():
-        if svc_budgets.calculer(db, b)["etat"] == "DEPASSE":
+        calcul = svc_budgets.calculer(db, b)
+        if calcul["etat"] == "DEPASSE":
             notifier(db, id_utilisateur, "BUDGET_DEPASSE", f"Budget depasse : {b.categorie_libelle}",
                      f"BUD:{b.id_budget}")
+        elif calcul["risque_depassement"]:  # prevu + commandes depasseront le budget : prevenir avant que ce soit fait
+            notifier(db, id_utilisateur, "BUDGET_A_SURVEILLER",
+                     f"Budget a surveiller : {b.categorie_libelle}, engage {int(calcul['engage']):,} Ar sur {int(b.montant_previsionnel):,} Ar".replace(",", " "),
+                     f"BUD:{b.id_budget}:RISQUE")
 
     if valideur:
         M = MouvementTresorerie

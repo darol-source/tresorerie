@@ -14,13 +14,13 @@ from enum import Enum
 from sqlalchemy import event, insert, inspect
 from sqlalchemy.orm import Session
 
-from ..models import (Budget, Categorie, Client, CompteTresorerie, Facture, Fournisseur, JournalAudit, MouvementTresorerie,
+from ..models import (Budget, Categorie, Client, Cloture, Commande, PrevisionRecurrente, CompteTresorerie, Facture, Fournisseur, JournalAudit, MouvementTresorerie,
                       Prevision, Rapprochement, Role, Transfert, Utilisateur)
 
 log = logging.getLogger("audit")
 SENSIBLES = {"mot_de_passe"}           # jamais journalisées en clair
 IGNORES = {"date_creation", "date_modification", "cle_unique"}
-VERBES_STATUT = {"VALIDE": "Validation", "ANNULE": "Annulation", "REALISE": "Réalisation", "BROUILLON": "Remise en attente",
+VERBES_STATUT = {"VALIDE": "Validation", "ANNULE": "Annulation", "ANNULEE": "Annulation", "REALISE": "Réalisation", "BROUILLON": "Remise en attente",
                  "PREVU": "Remise en prévision", "EN_COURS": "Réouverture"}
 
 
@@ -59,6 +59,11 @@ META = {
     Facture: ("FACTURE", "de la facture", lambda s, o: o.reference,
               lambda s, o: f"{'créance' if _valeur(o.type_facture) == 'CREANCE' else 'dette'} de {_ar(o.montant)} — "
                            + (_nom(s, Client, o.id_client, 'nom_client') if o.id_client else _nom(s, Fournisseur, o.id_fournisseur, 'nom_fournisseur'))),
+    Commande: ("COMMANDE", "de la commande", lambda s, o: o.reference,
+               lambda s, o: f"{'devis' if _valeur(o.type_commande) == 'DEVIS' else 'bon de commande'} {'client' if _valeur(o.sens) == 'CLIENT' else 'fournisseur'} de {_ar(o.montant)}"),
+    Cloture: ("CLOTURE", "de la clôture", lambda s, o: f"jusqu'au {o.date_fin.strftime('%d/%m/%Y')}", lambda s, o: "période verrouillée"),
+    PrevisionRecurrente: ("RECURRENCE", "de la prévision récurrente", lambda s, o: o.libelle,
+                          lambda s, o: f"{_ar(o.montant)}, {_valeur(o.frequence).lower()}, le {o.jour_du_mois} du mois"),
     Budget: ("BUDGET", "du budget", lambda s, o: _nom(s, Categorie, o.id_categorie, "libelle_categorie"), lambda s, o: f"{_ar(o.montant_previsionnel)}, période {_valeur(o.periode).lower()}"),
     Prevision: ("PREVISION", "de la prévision", lambda s, o: o.libelle, lambda s, o: f"{_ar(o.montant)} le {_valeur(o.date_prevue)}"),
     Rapprochement: ("RAPPROCHEMENT", "du rapprochement", lambda s, o: f"{_nom(s, CompteTresorerie, o.id_compte, 'libelle_compte')} au {_valeur(o.date_rapprochement)}",

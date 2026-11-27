@@ -7,6 +7,7 @@ from ..deps import ADMIN, DG, RF, get_current_user, require_roles
 from ..models import Budget, Categorie, Nature, Utilisateur
 from ..schemas import BudgetIn, BudgetOut, BudgetUpdate
 from ..services import budgets as svc
+from ..services.previsions_recurrentes import synchroniser
 
 router = APIRouter(prefix="/budgets", tags=["Budgets previsionnels"])
 
@@ -20,6 +21,7 @@ def sortie(db: Session, b: Budget) -> BudgetOut:
 
 @router.get("", response_model=list[BudgetOut])
 def lister(actifs_seulement: bool = True, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    synchroniser(db)  # les previsions recurrentes du mois alimentent l'engage du budget
     stmt = select(Budget).order_by(Budget.date_debut.desc(), Budget.id_budget.desc())
     if actifs_seulement:
         stmt = stmt.where(Budget.actif.is_(True))
@@ -27,7 +29,7 @@ def lister(actifs_seulement: bool = True, db: Session = Depends(get_db), _=Depen
 
 
 @router.post("", response_model=BudgetOut, status_code=201)
-def creer(data: BudgetIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(ADMIN, DG, RF))):
+def creer(data: BudgetIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(DG, RF))):
     categorie = db.get(Categorie, data.id_categorie)
     if not categorie or not categorie.actif or categorie.nature != Nature.DEPENSE:
         raise HTTPException(400, "Un budget doit etre rattache a une categorie de depense active")
@@ -45,7 +47,7 @@ def creer(data: BudgetIn, db: Session = Depends(get_db), user: Utilisateur = Dep
 
 
 @router.put("/{id_budget}", response_model=BudgetOut)
-def modifier(id_budget: int, data: BudgetUpdate, db: Session = Depends(get_db), _=Depends(require_roles(ADMIN, DG, RF))):
+def modifier(id_budget: int, data: BudgetUpdate, db: Session = Depends(get_db), _=Depends(require_roles(DG, RF))):
     b = db.get(Budget, id_budget)
     if not b:
         raise HTTPException(404, "Budget introuvable")
@@ -55,7 +57,7 @@ def modifier(id_budget: int, data: BudgetUpdate, db: Session = Depends(get_db), 
 
 
 @router.put("/{id_budget}/desactiver", response_model=BudgetOut)
-def desactiver(id_budget: int, db: Session = Depends(get_db), _=Depends(require_roles(ADMIN, DG, RF))):
+def desactiver(id_budget: int, db: Session = Depends(get_db), _=Depends(require_roles(DG, RF))):
     b = db.get(Budget, id_budget)
     if not b:
         raise HTTPException(404, "Budget introuvable")

@@ -97,15 +97,15 @@ def test_mode_test_et_rappel_manuel(client, h, smtp, monkeypatch):
     assert client.post(f"/api/rappels/facture/{f['id_facture']}", headers=h).status_code == 200  # manuel : repetable
 
 
-def test_dette_et_roles(client, h, smtp):
-    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=h).json()}
+def test_dette_et_roles(client, h, ha, smtp):
+    roles = {r["libelle_role"]: r["id_role"] for r in client.get("/api/roles", headers=ha).json()}
     client.post("/api/utilisateurs", json={"nom": "C", "prenom": "Compta2", "email": "compta2@tresorerie.mg",
-                "mot_de_passe": "Motdepasse1", "id_role": roles["COMPTABLE"]}, headers=h)
+                "mot_de_passe": "Motdepasse1", "id_role": roles["COMPTABLE"]}, headers=ha)
     tok = client.post("/api/auth/login", data={"username": "compta2@tresorerie.mg", "password": "Motdepasse1"}).json()["access_token"]
     hc = {"Authorization": f"Bearer {tok}"}
     assert client.post("/api/rappels/executer", headers=hc).status_code == 403
     assert client.post("/api/rappels/test", json={}, headers=hc).status_code == 403
-    assert client.post("/api/rappels/test", json={"destinataire": "admin@exemple.mg"}, headers=h).json() == {"envoye_a": "admin@exemple.mg"}
+    assert client.post("/api/rappels/test", json={"destinataire": "admin@exemple.mg"}, headers=ha).json() == {"envoye_a": "admin@exemple.mg"}
 
     fo = client.post("/api/fournisseurs", json={"nom_fournisseur": "Fournisseur X", "email": "f@x.mg"}, headers=h).json()
     d = client.post("/api/factures", json={"type_facture": "DETTE", "date_facture": "2026-01-01", "date_echeance": "2026-01-10",

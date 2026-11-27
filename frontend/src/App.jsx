@@ -12,6 +12,8 @@ import Mouvements from "./Mouvements.jsx";
 import Validations from "./Validations.jsx";
 import Transferts from "./Transferts.jsx";
 import Factures from "./Factures.jsx";
+import Commandes from "./Commandes.jsx";
+import Clotures from "./Clotures.jsx";
 import Comptes from "./Comptes.jsx";
 import Categories from "./Categories.jsx";
 import Tiers from "./Tiers.jsx";
@@ -25,20 +27,22 @@ import Notifications from "./Notifications.jsx";
 import MonMotDePasse from "./MonMotDePasse.jsx";
 
 export const PAGES = {
-  dashboard: { titre: "Tableau de bord", icone: "tableau", Vue: Dashboard },
-  assistant: { titre: "Assistant", icone: "assistant", Vue: Agent },
-  rapports: { titre: "Rapports", icone: "rapports", Vue: Rapports },
-  mouvements: { titre: "Recettes et dépenses", icone: "mouvements", Vue: Mouvements },
+  dashboard: { titre: "Tableau de bord", icone: "tableau", Vue: Dashboard, droit: "financier" },
+  assistant: { titre: "Assistant", icone: "assistant", Vue: Agent, droit: "financier" },
+  rapports: { titre: "Rapports", icone: "rapports", Vue: Rapports, droit: "financier" },
+  mouvements: { titre: "Recettes et dépenses", icone: "mouvements", Vue: Mouvements, droit: "financier" },
   validations: { titre: "Validations", icone: "validations", Vue: Validations, droit: "valider" },
-  transferts: { titre: "Transferts", icone: "transferts", Vue: Transferts },
-  factures: { titre: "Créances et dettes", icone: "factures", Vue: Factures },
-  comptes: { titre: "Comptes de trésorerie", icone: "comptes", Vue: Comptes },
-  categories: { titre: "Catégories", icone: "categories", Vue: Categories },
-  tiers: { titre: "Clients et fournisseurs", icone: "tiers", Vue: Tiers },
-  budgets: { titre: "Budgets", icone: "budgets", Vue: Budgets },
-  previsions: { titre: "Prévisions", icone: "previsions", Vue: Previsions },
-  rapprochement: { titre: "Rapprochement", icone: "rapprochement", Vue: Rapprochement },
-  rappels: { titre: "Rappels par e-mail", icone: "mail", Vue: Rappels },
+  transferts: { titre: "Transferts", icone: "transferts", Vue: Transferts, droit: "financier" },
+  factures: { titre: "Créances et dettes", icone: "factures", Vue: Factures, droit: "financier" },
+  commandes: { titre: "Devis et commandes", icone: "factures", Vue: Commandes, droit: "financier" },
+  comptes: { titre: "Comptes de trésorerie", icone: "comptes", Vue: Comptes, droit: "financier" },
+  categories: { titre: "Catégories", icone: "categories", Vue: Categories, droit: "financier" },
+  tiers: { titre: "Clients et fournisseurs", icone: "tiers", Vue: Tiers, droit: "financier" },
+  budgets: { titre: "Budgets", icone: "budgets", Vue: Budgets, droit: "financier" },
+  previsions: { titre: "Prévisions", icone: "previsions", Vue: Previsions, droit: "financier" },
+  rapprochement: { titre: "Rapprochement", icone: "rapprochement", Vue: Rapprochement, droit: "financier" },
+  clotures: { titre: "Clôtures", icone: "historique", Vue: Clotures, droit: "financier" },
+  rappels: { titre: "Rappels par e-mail", icone: "mail", Vue: Rappels, droit: "gerer" },
   journal: { titre: "Journal d'activité", icone: "historique", Vue: Journal, droit: "auditer" },
   utilisateurs: { titre: "Utilisateurs", icone: "utilisateurs", Vue: Utilisateurs, droit: "administrer" },
   notifications: { titre: "Notifications", icone: "cloche", Vue: Notifications },
@@ -46,10 +50,10 @@ export const PAGES = {
 
 const GROUPES = [
   ["Pilotage", ["dashboard", "assistant", "rapports"]],
-  ["Opérations", ["mouvements", "validations", "transferts", "factures"]],
+  ["Opérations", ["mouvements", "validations", "transferts", "factures", "commandes"]],
   ["Référentiels", ["comptes", "categories", "tiers"]],
   ["Pilotage financier", ["budgets", "previsions"]],
-  ["Contrôle", ["rapprochement", "rappels", "journal"]],
+  ["Contrôle", ["rapprochement", "clotures", "rappels", "journal"]],
   ["Administration", ["utilisateurs"]],
 ];
 
@@ -117,7 +121,9 @@ export default function App() {
   if (!user) return <Login onLogin={setUser} />;
 
   const autorise = (cle) => PAGES[cle] && (!PAGES[cle].droit || auth.peut(PAGES[cle].droit));
-  const cle = autorise(page) ? page : "dashboard";
+  // page d'accueil selon le rôle : l'administrateur n'a pas de tableau de bord financier
+  const accueil = auth.peut("financier") ? "dashboard" : auth.peut("administrer") ? "utilisateurs" : "notifications";
+  const cle = autorise(page) ? page : accueil;
   const { Vue, titre } = PAGES[cle];
   const aller = (p) => { window.location.hash = `/${p}`; setNavOuverte(false); setMenuOuvert(false); window.scrollTo?.(0, 0); };
 

@@ -3,7 +3,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ROLES_VALIDATION, get_current_user
+from ..deps import ADMIN, ROLES_VALIDATION, get_current_user
 from ..models import Notification, Utilisateur
 from ..schemas import NotificationOut
 from ..services.notifications import generer_alertes
@@ -13,7 +13,8 @@ router = APIRouter(prefix="/notifications", tags=["Notifications et alertes"])
 
 @router.get("/compteur")
 def compteur(db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
-    generer_alertes(db, user.id_utilisateur, user.role_libelle in ROLES_VALIDATION)
+    if user.role_libelle != ADMIN:  # l'administrateur ne recoit aucune alerte financiere
+        generer_alertes(db, user.id_utilisateur, user.role_libelle in ROLES_VALIDATION)
     n = db.scalar(select(func.count()).select_from(Notification).where(
         Notification.id_utilisateur == user.id_utilisateur, Notification.lu.is_(False)))
     return {"non_lues": n or 0}
@@ -21,7 +22,8 @@ def compteur(db: Session = Depends(get_db), user: Utilisateur = Depends(get_curr
 
 @router.get("", response_model=list[NotificationOut])
 def lister(non_lues: bool = False, db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
-    generer_alertes(db, user.id_utilisateur, user.role_libelle in ROLES_VALIDATION)
+    if user.role_libelle != ADMIN:
+        generer_alertes(db, user.id_utilisateur, user.role_libelle in ROLES_VALIDATION)
     stmt = select(Notification).where(Notification.id_utilisateur == user.id_utilisateur)
     if non_lues:
         stmt = stmt.where(Notification.lu.is_(False))

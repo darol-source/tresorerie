@@ -8,7 +8,7 @@ from ..models import Budget, Categorie, Client, Fournisseur, ModePaiement, Mouve
 from ..schemas import (CategorieIn, CategorieOut, ClientIn, ClientOut,
                        FournisseurIn, FournisseurOut, ModeOut)
 
-ECRITURE = (ADMIN, DG, RF)
+ECRITURE = (DG, RF)
 
 
 def verifier_nature_categorie(db: Session, obj: Categorie, data: CategorieIn) -> None:

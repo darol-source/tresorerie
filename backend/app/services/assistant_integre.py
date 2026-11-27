@@ -20,11 +20,12 @@ from sqlalchemy.orm import Session
 from ..models import Categorie, Client, CompteTresorerie, Fournisseur, ModePaiement, Utilisateur
 from ..routers import rapprochements as r_rap
 from ..schemas import RapprochementOut
+from ..config import settings
 from . import agent as ag
-
-MOIS = {"janvier": 1, "fevrier": 2, "mars": 3, "avril": 4, "mai": 5, "juin": 6, "juillet": 7, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "decembre": 12}
-MOIS_LIB = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
-
+from .assistant import conseil
+from .assistant.langage import (CREATION, INTENTIONS, fusionner_creation, MOIS, MOIS_LIB, a_une_periode, ar, fr, intention, montant, norm,  # noqa: F401
+                                periode, pluriel)
+from .assistant.langage import date_saisie as _date_saisie  # noqa: F401
 
 def plat(o):
     """Données de l'application -> types simples (nombres, textes, dates ISO), quelle que soit leur origine."""
@@ -44,102 +45,6 @@ def plat(o):
 
 
 # ---------------------------------------------------------------- outils de texte
-def norm(texte: str) -> str:
-    t = unicodedata.normalize("NFKD", texte.lower())
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    t = re.sub(r"[’'`\-]", " ", t)
-    t = re.sub(r"[^a-z0-9/%.,\s-]", " ", t)
-    return re.sub(r"\s+", " ", t).strip()
-
-
-def ar(v) -> str:
-    return f"{float(v):,.0f}".replace(",", " ") + " Ar"
-
-
-def fr(d) -> str:
-    d = date.fromisoformat(str(d)[:10])
-    return d.strftime("%d/%m/%Y")
-
-
-def pluriel(n: int, mot: str) -> str:
-    return f"{n} {mot}{'s' if n > 1 else ''}"
-
-
-# ---------------------------------------------------------------- intentions
-# (expression régulière sur le texte normalisé, poids). L'ordre sert à départager les égalités.
-INTENTIONS = {
-    "aide": [(r"\baide\b|que sais tu|que peux tu|sais tu faire|peux tu faire|fonctionnalite|comment (ca )?(marche|fonctionne)", 4)],
-    "salut": [(r"^(bonjour|bonsoir|salut|hello|coucou|salama|salam)\b", 2)],
-    "prevision": [(r"prevision|previsionnel|prevoir|projection|futur", 4),
-                  (r"dans \d+ (jour|semaine|mois)|dans (un|une) (mois|semaine)|(mois|semaine) prochaine?|prochains? (jours|mois|semaines)", 5), (r"risque|manquer|a court", 1)],
-    "attente": [(r"en attente|a valider|validation|brouillon|non valide", 4), (r"\bvalider\b", 2)],
-    "rapprochement": [(r"rapprochement|ecarts?|releve|controle de caisse", 4)],
-    "dernieres": [(r"derniere?s? (operation|transaction|mouvement|saisie|depense|recette)", 5), (r"(operation|transaction|mouvement)s? recente?s?", 5),
-                  (r"historique des (operations|mouvements|transactions)", 4)],
-    "budgets": [(r"budget", 4), (r"depasse|consomm|enveloppe", 2)],
-    "creances": [(r"creance", 4), (r"me doit|me doivent|doit moi|impaye|recouvrement|a encaisser|a recevoir", 3), (r"factures? clients?", 3),
-                 (r"clients?.*retard|retard.*clients?", 2), (r"client", 1), (r"retard", 1), (r"relance|rappel", 1)],
-    "dettes": [(r"dette", 4), (r"dois je|je dois|nous devons|on doit|a payer|a regler", 3), (r"factures? fournisseurs?", 3), (r"fournisseur", 2), (r"retard", 1)],
-    "categories": [(r"categorie", 4), (r"repartition|ventilation|poste|ou part|ou va|plus (grosse|gros|importante?)", 3)],
-    "alertes": [(r"alerte|seuil|probleme|attention|urgent|anomalie|a surveiller|faible", 3)],
-    "flux": [(r"recette|encaisse|entrees?", 2), (r"depense|decaisse|sorties?|charges?", 2), (r"bilan|resume|synthese|rapport|chiffre d affaires|\bca\b", 3), (r"variation|benefice|resultat", 2)],
-    "solde": [(r"\bsolde\b", 3), (r"tresorerie", 2), (r"combien (j ai|ai je|il y a|me reste|reste)", 3), (r"disponible|en caisse|en banque|argent", 1), (r"\b(caisse|banque|mobile money)\b", 1)],
-}
-
-
-def intention(n: str, categories_citees: bool = False) -> tuple[str | None, int]:
-    meilleur, score = None, 0
-    for nom, regles in INTENTIONS.items():
-        s = sum(p for rx, p in regles if re.search(rx, n))
-        if nom == "categories" and categories_citees:
-            s += 3
-        if s > score:
-            meilleur, score = nom, s
-    return meilleur, score
-
-
-# ---------------------------------------------------------------- périodes
-def periode(n: str, t: date | None = None) -> tuple[date, date, str]:
-    t = t or date.today()
-    premier = lambda d: d.replace(day=1)
-    fin_mois = lambda d: (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-    if re.search(r"aujourd hui|ce jour", n):
-        return t, t, "aujourd'hui"
-    if re.search(r"\bhier\b", n):
-        return t - timedelta(days=1), t - timedelta(days=1), "hier"
-    if re.search(r"semaine (derniere|precedente|passee)", n):
-        lundi = t - timedelta(days=t.weekday() + 7)
-        return lundi, lundi + timedelta(days=6), "la semaine dernière"
-    if re.search(r"cette semaine", n):
-        return t - timedelta(days=t.weekday()), t, "cette semaine"
-    if re.search(r"mois (dernier|precedent|passe)", n):
-        fin = premier(t) - timedelta(days=1)
-        return premier(fin), fin, "le mois dernier"
-    if re.search(r"annee (derniere|precedente|passee)", n):
-        return date(t.year - 1, 1, 1), date(t.year - 1, 12, 31), "l'année dernière"
-    if re.search(r"cette annee|annee en cours|depuis janvier", n):
-        return date(t.year, 1, 1), t, "cette année"
-    if re.search(r"ce trimestre|trimestre en cours", n):
-        return date(t.year, 3 * ((t.month - 1) // 3) + 1, 1), t, "ce trimestre"
-    m = re.search(r"(\d+) derniers? jours|sur (\d+) jours|depuis (\d+) jours", n)
-    if m:
-        jours = int(next(g for g in m.groups() if g))
-        return t - timedelta(days=jours), t, f"les {jours} derniers jours"
-    if re.search(r"depuis le debut|depuis toujours|au total", n):
-        return date(2000, 1, 1), t, "depuis le début"
-    for nom, num in MOIS.items():
-        if re.search(rf"\b{nom}\b", n):
-            a = re.search(r"\b(20\d\d)\b", n)
-            annee = int(a.group(1)) if a else (t.year if num <= t.month else t.year - 1)
-            debut = date(annee, num, 1)
-            return debut, min(fin_mois(debut), t) if (annee, num) == (t.year, t.month) else fin_mois(debut), f"{MOIS_LIB[num - 1]} {annee}"
-    return premier(t), t, "ce mois-ci"
-
-
-def a_une_periode(n: str) -> bool:
-    return periode(n)[2] != "ce mois-ci" or bool(re.search(r"ce mois|mois en cours", n))
-
-
 # ---------------------------------------------------------------- contexte
 @dataclass
 class Ctx:
@@ -165,7 +70,8 @@ def h_aide(c: Ctx) -> str:
             "- Créances et dettes : « Qui me doit de l'argent ? », « Factures clients en retard », « Que dois-je aux fournisseurs ? »\n"
             "- Budgets et prévisions : « Où en sont mes budgets ? », « Quel sera mon solde dans 30 jours ? »\n"
             "- Contrôle : « Y a-t-il des alertes ? », « Opérations en attente de validation », « Dernières opérations », « Écarts de rapprochement »\n"
-            "- Saisie : « Crée le client Société Rakoto », « Enregistre une recette de 50 000 Ar en Ventes sur Caisse principale pour vente comptoir »\n"
+            "- Conseil (rôles de direction, finance, comptabilité) : « Pourquoi ma trésorerie a baissé ce mois ? », « Compare octobre et novembre », « Puis-je payer 3 000 000 Ar à Rakoto ? », « Quelles sont mes priorités ? »\n"
+            "- Saisie : « Crée le client Société Rakoto », « Enregistre une recette de 50 000 Ar en Ventes sur Caisse principale pour vente comptoir », « Crée une créance de 2 000 000 Ar pour le client X, échéance 31/12/2026 », « Enregistre le paiement de la facture FAC-… sur Banque en Achats », « Prévois un encaissement de 3 000 000 Ar le 15/12/2026 »\n"
             "Rien n'est enregistré sans votre confirmation.")
 
 
@@ -221,7 +127,7 @@ def h_categories(c: Ctx) -> str:
 def _factures(c: Ctx, type_facture: str) -> str:
     creance = type_facture == "CREANCE"
     mot = "Créances clients" if creance else "Dettes fournisseurs"
-    liste = [f for f in c.lire("lister_factures", type_facture=type_facture) if f["reste"] > 0 and not f["annulee"]]
+    liste = [f for f in plat(conseil.toutes_les_factures(c.db, c.user, type_facture)) if f["reste"] > 0 and not f["annulee"]]
     syn = c.lire("synthese_creances_dettes")["creances" if creance else "dettes"]
     cites = c.tiers(Client, "nom_client") if creance else c.tiers(Fournisseur, "nom_fournisseur")
     if cites:
@@ -312,7 +218,7 @@ def h_attente(c: Ctx) -> str:
     dep = sum(x["montant"] for x in m if x["type_mouvement"] == "DECAISSEMENT")
     lignes = [f"- {x['reference']} : {'recette' if x['type_mouvement'] == 'ENCAISSEMENT' else 'dépense'} de {ar(x['montant'])}, {x['libelle']} (saisi par {x['utilisateur_nom']})" for x in m[:8]]
     return (f"{pluriel(len(m), 'opération')} en attente : {ar(rec)} de recettes et {ar(dep)} de dépenses.\n" + "\n".join(lignes)
-            + ("\nLes dépenses supérieures à 500 000 Ar doivent être validées par la direction. Allez dans le menu Validations." if dep else ""))
+            + (f"\nLes dépenses supérieures à {ar(settings.seuil_validation_directeur)} doivent être validées par la direction. Allez dans le menu Validations." if dep else ""))
 
 
 def h_dernieres(c: Ctx) -> str:
@@ -355,33 +261,6 @@ def _proposer(c: Ctx, outil: str, args: dict) -> str | None:
     return None
 
 
-def montant(n: str) -> Decimal | None:
-    sans_dates = re.sub(r"\d{1,2}/\d{1,2}(/\d{2,4})?", " ", n)
-    for m in re.finditer(r"(\d+(?:[ .]\d{3})*(?:[.,]\d+)?)\s*(millions?|mille|milliers?|k)?(?![a-z0-9])", sans_dates):
-        brut = m.group(1).replace(" ", "")
-        if re.fullmatch(r"\d{1,3}(\.\d{3})+", brut):
-            brut = brut.replace(".", "")
-        try:
-            v = Decimal(brut.replace(",", "."))
-        except InvalidOperation:
-            continue
-        unite = m.group(2) or ""
-        v *= 1_000_000 if unite.startswith("million") else 1000 if unite else 1
-        if v > 0:
-            return v
-    return None
-
-
-def _date_saisie(n: str) -> date:
-    m = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", n)
-    if m:
-        try:
-            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-        except ValueError:
-            pass
-    return date.today() - timedelta(days=1) if re.search(r"\bhier\b", n) else date.today()
-
-
 def h_creation(c: Ctx) -> str:
     n, texte = c.n, c.texte
     est_mouvement = re.search(r"recette|encaissement|vente|depense|decaissement|achat|paiement", n)
@@ -392,8 +271,6 @@ def h_creation(c: Ctx) -> str:
             return f"Quel est le nom du {genre} à créer ?"
         erreur = _proposer(c, "proposer_creation_client" if genre == "client" else "proposer_creation_fournisseur", {"nom": nom[:100]})
         return erreur or f"Je prépare la création du {genre} « {nom} ». Confirmez avec le bouton ci-dessous pour l'enregistrer."
-    if re.search(r"creance|dette|facture", n):
-        return "Pour créer une créance ou une dette, utilisez l'écran Créances et dettes : il faut le tiers, le montant et la date d'échéance."
     if not est_mouvement:
         return "Je peux créer un client, un fournisseur, une recette ou une dépense. Exemple : « Enregistre une dépense de 20 000 Ar en Transport sur Caisse principale pour taxi »."
 
@@ -432,24 +309,35 @@ def h_creation(c: Ctx) -> str:
         return "Aucun mode de paiement n'est configuré."
     pour = re.search(r"(?i)\bpour\s+(.+?)[.!?]*$", texte)
     libelle = (pour.group(1).strip() if pour else f"{'Recette' if recette else 'Dépense'} saisie via l'assistant")[:200]
+    ref_paiement = re.search(r"(?i)\bref(?:[ée]rence)?\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9._/-]{3,})", texte)
     erreur = _proposer(c, "proposer_mouvement", {"type_mouvement": type_mv, "date_mouvement": _date_saisie(n).isoformat(), "libelle": libelle,
-                                                 "montant": float(valeur), "id_compte": compte.id_compte, "id_categorie": categorie.id_categorie, "id_mode": mode.id_mode})
+                                                 "montant": float(valeur), "id_compte": compte.id_compte, "id_categorie": categorie.id_categorie, "id_mode": mode.id_mode,
+                                                 "reference_paiement": ref_paiement.group(1) if ref_paiement else None})
     return erreur or "Je prépare cette opération. Elle sera enregistrée en attente de validation après votre confirmation."
 
 
-HANDLERS = {"aide": h_aide, "salut": h_salut, "solde": h_solde, "flux": h_flux, "categories": h_categories, "creances": h_creances, "dettes": h_dettes,
+HANDLERS = {"explication": conseil.h_explication, "comparaison": conseil.h_comparaison, "faisabilite": conseil.h_faisabilite,
+            "priorites": conseil.h_priorites, "aide": h_aide, "salut": h_salut, "solde": h_solde, "flux": h_flux, "categories": h_categories, "creances": h_creances, "dettes": h_dettes,
             "budgets": h_budgets, "prevision": h_prevision, "alertes": h_alertes, "attente": h_attente, "dernieres": h_dernieres, "rapprochement": h_rapprochement}
-CREATION = re.compile(r"^(?:\w+\s+)?(cree|creer|creez|ajoute|ajouter|ajoutez|enregistre|enregistrer|enregistrez|saisis|saisir|inscris|nouveau|nouvelle)\b")
+
+
+# Écran proposé sous la réponse (bouton), par sujet. Les clés sont celles de PAGES dans frontend/src/App.jsx.
+LIENS = {"solde": ("comptes", "Voir les comptes"), "flux": ("rapports", "Ouvrir les rapports"), "categories": ("rapports", "Ouvrir les rapports"),
+         "creances": ("factures", "Ouvrir Créances et dettes"), "dettes": ("factures", "Ouvrir Créances et dettes"), "budgets": ("budgets", "Ouvrir les budgets"),
+         "prevision": ("previsions", "Ouvrir les prévisions"), "alertes": ("notifications", "Voir les notifications"),
+         "attente": ("validations", "Ouvrir les validations"), "dernieres": ("mouvements", "Voir les recettes et dépenses"),
+         "rapprochement": ("rapprochement", "Ouvrir le rapprochement")}
 
 
 def repondre(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[str, list[dict]]:
     """Retourne (texte, propositions), comme les autres fournisseurs de l'assistant."""
     questions = [m["content"] for m in historique if m["role"] == "user"]
     texte = questions[-1] if questions else ""
+    texte = fusionner_creation(historique) or texte  # réponse à « Il me manque… » : rattachée à la saisie d'origine
     c = Ctx(db, user, texte, norm(texte))
     try:
         if CREATION.search(c.n):
-            return h_creation(c), c.propositions
+            return conseil.router_creation(c), c.propositions
         cats = [x for x in db.scalars(select(Categorie).where(Categorie.actif.is_(True))) if len(norm(x.libelle_categorie)) >= 4 and re.search(rf"\b{re.escape(norm(x.libelle_categorie))}\b", c.n)]
         nom, score = intention(c.n, categories_citees=bool(cats))
         if score < 2:
@@ -463,7 +351,10 @@ def repondre(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[st
             nom = "creances" if tiers_c else "dettes" if tiers_f else None
         if not nom:
             return "Je n'ai pas compris votre question.\n\n" + h_aide(c), []
-        return HANDLERS[nom](c), c.propositions
+        reponse = HANDLERS[nom](c)
+        if nom in LIENS and not db.info.get("assistant_liens"):
+            conseil.lien(c, *LIENS[nom])
+        return reponse, c.propositions
     except (ag.ErreurAgent, HTTPException, ValueError, KeyError, TypeError) as e:
         db.rollback()
         return f"Je n'ai pas pu récupérer ces informations ({str(getattr(e, 'detail', e))[:120]}).", []

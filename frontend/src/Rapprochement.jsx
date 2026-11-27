@@ -4,7 +4,7 @@ import { useAuth } from "./auth.jsx";
 import { Alerte, Badge, Carte, Champ, Chargement, Kpi, Modal, PageTete, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate } from "./format.js";
-import { STATUT_RAPPRO } from "./libelles.js";
+import { STATUT_MV, STATUT_RAPPRO } from "./libelles.js";
 
 export default function Rapprochement() {
   const { peut } = useAuth();
@@ -37,10 +37,21 @@ export default function Rapprochement() {
     } catch (ex) { ui.erreur(ex.message); }
   };
 
+  const regulariser = async () => {
+    const r = detail.rapprochement;
+    const excedent = Number(r.ecart) > 0;
+    const ok = await ui.confirmer({ titre: "Régulariser l'écart ?", libelleOk: "Créer l'opération d'ajustement",
+      message: `Écart de ${fmtAr(r.ecart)} : cela crée ${excedent ? "une recette (excédent de caisse)" : "une dépense (manquant)"} de ${fmtAr(Math.abs(Number(r.ecart)))}, datée du ${fmtDate(r.date_rapprochement)}. Elle devra être validée dans Validations, et le solde comptable rejoindra alors le solde réel. Vérifiez d'abord les opérations non rapprochées ci-dessous.` });
+    if (!ok) return;
+    try { await api(`/rapprochements/${r.id_rapprochement}/regulariser`, { method: "POST", body: {} }); ui.succes("Opération d'ajustement créée : à valider"); recharger(); ouvrir(r.id_rapprochement); }
+    catch (ex) { ui.erreur(ex.message); }
+  };
+
   const valider = async () => {
     const r = detail.rapprochement;
     let commentaire = null;
-    if (r.anomalie) {
+    const regularise = r.id_mouvement_ajustement && r.ajustement_statut !== "ANNULE";
+    if (r.anomalie && !regularise) {
       commentaire = await ui.saisir({ titre: "Justifier l'écart", message: `Écart constaté : ${fmtAr(r.ecart)}. Une justification est obligatoire pour valider.`, libelle: "Justification", min: 3, libelleOk: "Valider malgré l'écart" });
       if (!commentaire) return;
     }
@@ -65,7 +76,7 @@ export default function Rapprochement() {
             <tr key={x.id_rapprochement} className="cliquable" onClick={() => ouvrir(x.id_rapprochement)}>
               <td>{fmtDate(x.date_rapprochement)}</td><td>{x.compte_libelle}</td><td className="num">{fmtAr(x.solde_reference)}</td><td className="num">{fmtAr(x.solde_comptable)}</td>
               <td className={`num ${x.anomalie ? "texte-ko" : "texte-ok"}`}><b>{fmtAr(x.ecart)}</b></td>
-              <td><Badge ton={STATUT_RAPPRO[x.statut][1]}>{STATUT_RAPPRO[x.statut][0]}</Badge></td>
+              <td><Badge ton={STATUT_RAPPRO[x.statut][1]}>{STATUT_RAPPRO[x.statut][0]}</Badge>{x.ajustement_reference && x.ajustement_statut !== "ANNULE" && <span className="sous">{x.ajustement_statut === "VALIDE" ? "Écart régularisé" : "Régularisation à valider"}</span>}</td>
               <td className="actions"><button className="btn btn-lien btn-sm">Ouvrir</button></td>
             </tr>
           ))}</tbody>
@@ -76,6 +87,7 @@ export default function Rapprochement() {
         <Carte titre={`${r.compte_libelle} au ${fmtDate(r.date_rapprochement)}`} sousTitre={r.commentaire || undefined}
           actions={<>
             {r.statut !== "VALIDE" && peut("rapprocher") && <label className="btn btn-secondaire btn-sm" style={{ cursor: "pointer" }}><Icone nom="telecharger" taille={15} />Importer un relevé CSV<input type="file" accept=".csv" onChange={importer} style={{ display: "none" }} /></label>}
+            {r.anomalie && (!r.id_mouvement_ajustement || r.ajustement_statut === "ANNULE") && peut("rapprocher") && <button className="btn btn-secondaire btn-sm" onClick={regulariser}>Régulariser l'écart</button>}
             {r.statut !== "VALIDE" && peut("valider") && <button className="btn btn-primaire btn-sm" onClick={valider}>Valider</button>}
             <button className="btn btn-secondaire btn-sm" onClick={() => setDetail(null)}>Fermer</button>
           </>}>
@@ -85,6 +97,8 @@ export default function Rapprochement() {
             <Kpi libelle="Écart" valeur={fmtAr(r.ecart)} icone={r.anomalie ? "alerte" : "check"} ton={r.anomalie ? "ko" : "ok"} note={r.anomalie ? "Anomalie à vérifier" : "Aucun écart"} />
             <Kpi libelle="Opérations non rapprochées" valeur={detail.nombre_non_rapprochees} icone="rapprochement" ton={detail.nombre_non_rapprochees ? "attente" : "ok"} />
           </div>
+          {r.id_mouvement_ajustement && r.ajustement_statut !== "ANNULE" && <p className="texte-doux" style={{ marginBottom: 12 }}>
+            Écart régularisé par l'opération <b>{r.ajustement_reference}</b> ({(STATUT_MV[r.ajustement_statut] || [r.ajustement_statut])[0]}){r.ajustement_statut === "BROUILLON" ? " : elle doit être validée pour que le solde comptable rejoigne le solde réel." : "."}</p>}
           {r.statut !== "VALIDE" && <p className="texte-doux" style={{ marginBottom: 12 }}>Format du relevé : colonnes <b>date;libelle;montant</b> (montant positif = entrée, négatif = sortie).</p>}
           <div className="grille g-2" style={{ marginBottom: 0 }}>
             <div><h4 style={{ marginBottom: 8 }}>Lignes du relevé sans correspondance</h4>

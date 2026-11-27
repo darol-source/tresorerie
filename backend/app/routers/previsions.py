@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import ADMIN, DG, RF, ROLES_SAISIE, get_current_user, require_roles
-from ..models import (Categorie, CompteTresorerie, MouvementTresorerie, Prevision, Statut,
+from ..models import (Categorie, CompteTresorerie, MouvementTresorerie, Nature, Prevision, Statut,
                       StatutPrevision, TypeFacture, TypeMouvement, Utilisateur)
 from ..schemas import PrevisionIn, PrevisionOut, RealisationIn
+from ..services.commandes import flux_commandes
 from ..services.factures import factures_ouvertes
+from ..services.previsions_recurrentes import synchroniser
 from ..services.tresorerie import D, perimetre, somme_mouvements, soldes_comptes
 
 router = APIRouter(prefix="/previsions", tags=["Previsions de tresorerie"])
@@ -28,16 +30,29 @@ def cle_periode(d: date, granularite: str, aujourdhui: date) -> str:
 
 @router.get("", response_model=list[PrevisionOut])
 def lister(statut: StatutPrevision | None = None, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    synchroniser(db)  # les regles recurrentes alimentent toujours les 12 prochains mois
     stmt = select(Prevision).order_by(Prevision.date_prevue, Prevision.id_prevision)
     if statut:
         stmt = stmt.where(Prevision.statut == statut)
     return db.scalars(stmt).all()
 
 
+def verifier_categorie(db: Session, id_categorie: int | None, type_prevision: TypeMouvement) -> None:
+    """Une prevision de depense se rattache a une categorie de depense (et inversement) : c'est ce qui l'alimente dans le budget."""
+    if id_categorie is None:
+        return
+    c = db.get(Categorie, id_categorie)
+    if not c or not c.actif:
+        raise HTTPException(400, "Categorie inconnue ou inactive")
+    if c.reservee_reglement:
+        raise HTTPException(400, "Cette categorie sert uniquement a regler une facture : les creances et dettes sont deja comptees dans les previsions")
+    if c.nature != (Nature.DEPENSE if type_prevision == DEC else Nature.RECETTE):
+        raise HTTPException(400, "La categorie doit etre de nature " + ("depense" if type_prevision == DEC else "recette"))
+
+
 @router.post("", response_model=PrevisionOut, status_code=201)
-def creer(data: PrevisionIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(ADMIN, DG, RF))):
-    if data.id_categorie and not db.get(Categorie, data.id_categorie):
-        raise HTTPException(400, "Categorie inconnue")
+def creer(data: PrevisionIn, db: Session = Depends(get_db), user: Utilisateur = Depends(require_roles(DG, RF))):
+    verifier_categorie(db, data.id_categorie, data.type_prevision)
     if data.id_compte and not db.get(CompteTresorerie, data.id_compte):
         raise HTTPException(400, "Compte inconnu")
     p = Prevision(**data.model_dump(), id_utilisateur=user.id_utilisateur)
@@ -48,7 +63,7 @@ def creer(data: PrevisionIn, db: Session = Depends(get_db), user: Utilisateur = 
 
 
 @router.put("/{id_prevision}/annuler", response_model=PrevisionOut)
-def annuler(id_prevision: int, db: Session = Depends(get_db), _=Depends(require_roles(ADMIN, DG, RF))):
+def annuler(id_prevision: int, db: Session = Depends(get_db), _=Depends(require_roles(DG, RF))):
     p = db.get(Prevision, id_prevision)
     if not p:
         raise HTTPException(404, "Prevision introuvable")
@@ -78,8 +93,9 @@ def realiser(id_prevision: int, data: RealisationIn, db: Session = Depends(get_d
 
 @router.get("/solde")
 def solde_previsionnel(jusqua: date | None = None, granularite: str = Query("mois", pattern="^(jour|semaine|mois)$"),
-                       inclure_echeances: bool = True, db: Session = Depends(get_db), _=Depends(get_current_user)):
+                       inclure_echeances: bool = True, inclure_devis: bool = False, db: Session = Depends(get_db), _=Depends(get_current_user)):
     """SP = SA + EP - DP, ventile par periode, avec detection des periodes a risque."""
+    synchroniser(db)
     aujourdhui = date.today()
     jusqua = jusqua or aujourdhui + timedelta(days=90)
     if jusqua < aujourdhui:
@@ -97,8 +113,15 @@ def solde_previsionnel(jusqua: date | None = None, granularite: str = Query("moi
     ]
     if inclure_echeances:  # creances et dettes non reglees, a leur date d'echeance
         for f in factures_ouvertes(db):
-            if f.date_echeance <= jusqua:
-                flux.append((f.date_echeance, ENC if f.type_facture == TypeFacture.CREANCE else DEC, f.reste))
+            sens = ENC if f.type_facture == TypeFacture.CREANCE else DEC
+            if f.mode_reglement == "PAR_MOIS" and f.echeances:  # plan par mois : chaque mensualite impayee a sa date
+                flux += [(e["date_echeance"], sens, e["reste"]) for e in f.echeances if e["reste"] > 0 and e["date_echeance"] <= jusqua]
+            elif f.date_echeance <= jusqua:
+                flux.append((f.date_echeance, sens, f.reste))
+
+    # devis et bons de commande : part non encore facturee, a la date de paiement prevue (devis exclus par defaut)
+    cmd = flux_commandes(db, jusqua, inclure_devis)
+    flux += [(x["date"], x["type"], x["montant"]) for x in cmd["flux"]]
 
     periodes: dict[str, dict] = {}
     for d, type_mv, montant in flux:
@@ -119,6 +142,8 @@ def solde_previsionnel(jusqua: date | None = None, granularite: str = Query("moi
         "solde_actuel": sa, "seuil_total": seuil, "jusqua": jusqua, "granularite": granularite,
         "total_encaissements": ep, "total_decaissements": dp, "solde_previsionnel": sa + ep - dp,
         "periodes": resultat, "periodes_a_risque": sum(1 for p in resultat if p["risque"]),
+        "commandes": {"nombre": len(cmd["flux"]), "encaissements": cmd["encaissements"], "decaissements": cmd["decaissements"],
+                      "devis_inclus": inclure_devis, "devis_exclus": cmd["devis_exclus"]},
     }
 
 

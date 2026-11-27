@@ -13,6 +13,11 @@
 
 Compte initial : admin@tresorerie.mg / Admin123!  (a changer immediatement)
 
+### Fournisseur Gemini (optionnel)
+Dans `backend/.env`, renseigner `GEMINI_API_KEY` puis définir `AGENT_PROVIDER=gemini`.
+Le modèle par défaut est `gemini-3.5-flash-lite` ; il peut être remplacé avec `GEMINI_MODEL`.
+Les fournisseurs Anthropic, Ollama et l'assistant intégré restent disponibles via `AGENT_PROVIDER`.
+
 ## Frontend
     cd frontend
     npm install

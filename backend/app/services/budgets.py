@@ -4,7 +4,8 @@ from datetime import date, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Budget, MouvementTresorerie, PeriodeBudget, Statut, TypeMouvement
+from ..models import Budget, MouvementTresorerie, PeriodeBudget, Prevision, Statut, StatutPrevision, TypeMouvement
+from .commandes import engage_commandes
 from .tresorerie import D
 
 MOIS = {PeriodeBudget.MENSUEL: 1, PeriodeBudget.TRIMESTRIEL: 3, PeriodeBudget.ANNUEL: 12}
@@ -24,11 +25,28 @@ def depenses_reelles(db: Session, id_categorie: int, debut: date, fin: date):
         M.id_categorie == id_categorie, M.date_mouvement >= debut, M.date_mouvement <= fin)))
 
 
+def depenses_prevues(db: Session, id_categorie: int, debut: date, fin: date):
+    """Previsions de depense encore en attente dans la periode. Une prevision realisee est deja dans le reel (pas de double comptage)."""
+    P = Prevision
+    return D(db.scalar(select(func.coalesce(func.sum(P.montant), 0)).where(
+        P.statut == StatutPrevision.PREVU, P.type_prevision == TypeMouvement.DECAISSEMENT,
+        P.id_categorie == id_categorie, P.date_prevue >= debut, P.date_prevue <= fin)))
+
+
 def calculer(db: Session, b: Budget) -> dict:
     dr = depenses_reelles(db, b.id_categorie, b.date_debut, b.date_fin)
+    dp = depenses_prevues(db, b.id_categorie, b.date_debut, b.date_fin)
+    dc = engage_commandes(db, b.id_categorie, b.date_debut, b.date_fin)
     bp = D(b.montant_previsionnel)
     eb = bp - dr  # BR = EB = BP - DR
+    engage = dr + dp + dc
     return {
+        "depenses_prevues": dp,
+        "depenses_commandes": dc,
+        "engage": engage,
+        "engage_restant": bp - engage,
+        "taux_engage": round(float(engage / bp * 100), 2) if bp else None,
+        "risque_depassement": engage > bp and eb >= 0,  # pas encore depasse, mais le sera si le prevu se realise
         "depenses_reelles": dr,
         "budget_restant": eb,
         "taux_consommation": round(float(dr / bp * 100), 2) if bp else None,
