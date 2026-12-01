@@ -45,8 +45,8 @@ def document_pdf(titre: str, sections: list[Section], sous_titre: str = "") -> b
         data += [[Paragraph(_txt(c).replace("&", "&amp;").replace("<", "&lt;"), petit) for c in ligne] for ligne in lignes]
         table = Table(data, repeatRows=1)
         table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eef4")),
-            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#b8c4cf")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#ececec")),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#bfbfbf")),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ]))
         elements.append(table)

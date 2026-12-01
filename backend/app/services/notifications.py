@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import (Budget, CompteTresorerie, MouvementTresorerie, Notification, Statut,
-                      TypeFacture, TypeMouvement)
+                      TypeFacture)
 from . import budgets as svc_budgets
 from .factures import factures_ouvertes
 from .tresorerie import D, soldes_comptes
@@ -31,16 +31,20 @@ def generer_alertes(db: Session, id_utilisateur: int, valideur: bool) -> None:
                      f"SOLDE:{c.id_compte}:{aujourdhui}")
 
     for f in factures_ouvertes(db):
-        jours = (f.date_echeance - aujourdhui).days
+        echeance = f.date_echeance_courante or f.date_echeance  # paiement par mois : la plus ancienne mensualite impayee
+        jours = (echeance - aujourdhui).days
+        mensuel = f.mode_reglement == "PAR_MOIS"
+        cle = f"ECH:{f.id_facture}:M{f.numero_echeance_courante}" if mensuel else f"ECH:{f.id_facture}"
+        detail = f", mensualite {f.numero_echeance_courante}" if mensuel else ""
         nature = "client" if f.type_facture == TypeFacture.CREANCE else "fournisseur"
         if jours < 0:
             notifier(db, id_utilisateur, "FACTURE_RETARD",
-                     f"Facture {nature} {f.reference} ({f.tiers_nom}) en retard de {-jours} jour(s)",
-                     f"ECH:{f.id_facture}:RETARD")
+                     f"Facture {nature} {f.reference} ({f.tiers_nom}){detail} en retard de {-jours} jour(s)",
+                     f"{cle}:RETARD")
         elif jours <= JOURS_PREAVIS:
             notifier(db, id_utilisateur, "FACTURE_ECHEANCE",
-                     f"Facture {nature} {f.reference} ({f.tiers_nom}) arrive a echeance le {f.date_echeance}",
-                     f"ECH:{f.id_facture}:PROCHE")
+                     f"Facture {nature} {f.reference} ({f.tiers_nom}){detail} arrive a echeance le {echeance}",
+                     f"{cle}:PROCHE")
 
     for b in db.scalars(select(Budget).where(Budget.actif.is_(True), Budget.date_debut <= aujourdhui,
                                              Budget.date_fin >= aujourdhui)).unique():

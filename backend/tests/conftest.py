@@ -4,6 +4,7 @@ os.environ.setdefault("ENVIRONNEMENT", "test")
 os.environ["DATABASE_URL"] = "sqlite:///./test_tresorerie.db"
 os.environ.setdefault("DETTE_SUR_COMMANDE", "false")
 os.environ.setdefault("CREANCE_SUR_COMMANDE", "false")  # les anciens tests creent des creances libres ; test_n active la regle
+os.environ.setdefault("JUSTIFICATIF_OBLIGATOIRE", "false")  # les anciens tests valident sans piece ; test_zj active la regle
 if os.path.exists("test_tresorerie.db"):
     os.remove("test_tresorerie.db")
 
@@ -17,6 +18,7 @@ def client():
     from app import seed
     from app.main import app
 
+    seed.CATEGORIES_SUR_BON = set()  # les anciens tests saisissent « Ventes » et « Achats » librement ; test_zj verifie la regle
     seed.run()
     with TestClient(app) as c:
         yield c
@@ -56,5 +58,5 @@ def ref(client, h):
     return {
         "caisse": comptes[0], "banque": comptes[1],
         "cats": {x["libelle_categorie"]: x["id_categorie"] for x in client.get("/api/categories", headers=h).json()},
-        "mode": client.get("/api/modes-paiement", headers=h).json()[0]["id_mode"],
+        "mode": next(m["id_mode"] for m in client.get("/api/modes-paiement", headers=h).json() if m["libelle_mode"] == "ESPECES"),
     }

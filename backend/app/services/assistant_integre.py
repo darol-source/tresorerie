@@ -4,10 +4,9 @@ Gratuit, instantané, hors ligne, sans « hallucination » : il ne dit que ce qu
 les formulations prévues. Les créations passent, comme pour les autres fournisseurs, par une proposition à confirmer.
 """
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from datetime import datetime
 from enum import Enum
@@ -18,11 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Categorie, Client, CompteTresorerie, Fournisseur, ModePaiement, Utilisateur
+from .modes import completer_compte_mode
 from ..routers import rapprochements as r_rap
 from ..schemas import RapprochementOut
-from ..config import settings
 from . import agent as ag
-from .assistant import conseil
+from .assistant import conseil, guide
 from .assistant.langage import (CREATION, INTENTIONS, fusionner_creation, MOIS, MOIS_LIB, a_une_periode, ar, fr, intention, montant, norm,  # noqa: F401
                                 periode, pluriel)
 from .assistant.langage import date_saisie as _date_saisie  # noqa: F401
@@ -71,7 +70,9 @@ def h_aide(c: Ctx) -> str:
             "- Budgets et prévisions : « Où en sont mes budgets ? », « Quel sera mon solde dans 30 jours ? »\n"
             "- Contrôle : « Y a-t-il des alertes ? », « Opérations en attente de validation », « Dernières opérations », « Écarts de rapprochement »\n"
             "- Conseil (rôles de direction, finance, comptabilité) : « Pourquoi ma trésorerie a baissé ce mois ? », « Compare octobre et novembre », « Puis-je payer 3 000 000 Ar à Rakoto ? », « Quelles sont mes priorités ? »\n"
-            "- Saisie : « Crée le client Société Rakoto », « Enregistre une recette de 50 000 Ar en Ventes sur Caisse principale pour vente comptoir », « Crée une créance de 2 000 000 Ar pour le client X, échéance 31/12/2026 », « Enregistre le paiement de la facture FAC-… sur Banque en Achats », « Prévois un encaissement de 3 000 000 Ar le 15/12/2026 »\n"
+            "- Autres données : « Mes derniers transferts », « Bons de commande ouverts », « Quelles prévisions sont saisies ? », « Jusqu'à quand est-ce clôturé ? », « Mes notifications », « Liste des clients », « Rappels envoyés », « Qui a validé aujourd'hui ? »\n"
+            "- Mode d'emploi : « Comment faire un transfert ? », « Qui peut valider ? », « À quoi sert la clôture ? »\n"
+            "- Saisie : « Crée le client Société Rakoto », « Enregistre une recette de 50 000 Ar en Ventes sur Caisse principale pour vente comptoir », « Crée une dette de 2 000 000 Ar pour le fournisseur X en Transport, échéance 31/12/2026 », « Enregistre le paiement de la facture FAC-… sur Banque en Achats », « Prévois un encaissement de 3 000 000 Ar le 15/12/2026 »\n"
             "Rien n'est enregistré sans votre confirmation.")
 
 
@@ -161,7 +162,7 @@ def h_dettes(c: Ctx) -> str:
 def h_budgets(c: Ctx) -> str:
     b = c.lire("lister_budgets")
     if not b:
-        return "Aucun budget actif. Vous pouvez en créer dans le menu Budgets."
+        return "Aucun budget actif. Vous pouvez en créer dans le menu Planification, onglet Budgets."
     b.sort(key=lambda x: -(x["taux_consommation"] or 0))
     lignes = [f"- {x['categorie_libelle']} : {x['taux_consommation']} % consommé ({ar(x['depenses_reelles'])} sur {ar(x['montant_previsionnel'])})"
               + (f", dépassé de {ar(x['depassement'])}" if x["etat"] == "DEPASSE" else f", reste {ar(x['budget_restant'])}") for x in b]
@@ -218,7 +219,7 @@ def h_attente(c: Ctx) -> str:
     dep = sum(x["montant"] for x in m if x["type_mouvement"] == "DECAISSEMENT")
     lignes = [f"- {x['reference']} : {'recette' if x['type_mouvement'] == 'ENCAISSEMENT' else 'dépense'} de {ar(x['montant'])}, {x['libelle']} (saisi par {x['utilisateur_nom']})" for x in m[:8]]
     return (f"{pluriel(len(m), 'opération')} en attente : {ar(rec)} de recettes et {ar(dep)} de dépenses.\n" + "\n".join(lignes)
-            + (f"\nLes dépenses supérieures à {ar(settings.seuil_validation_directeur)} doivent être validées par la direction. Allez dans le menu Validations." if dep else ""))
+            + "\nSeul le directeur général peut les valider, dans le menu À traiter.")
 
 
 def h_dernieres(c: Ctx) -> str:
@@ -244,6 +245,105 @@ def h_rapprochement(c: Ctx) -> str:
         return f"{pluriel(len(r), 'rapprochement')} enregistré(s), aucun écart."
     return f"{pluriel(len(ecarts), 'écart')} sur {len(r)} rapprochement(s) :\n" + "\n".join(
         f"- {x['compte_libelle']} au {fr(x['date_rapprochement'])} : écart de {ar(x['ecart'])} ({'validé' if x['statut'] == 'VALIDE' else 'en cours'})" for x in ecarts[:8])
+
+
+# ---------------------------------------------------------------- autres données de l'application
+def _liste(titre: str, lignes: list[str], vide: str, limite: int = 8) -> str:
+    if not lignes:
+        return vide
+    return titre + "\n" + "\n".join(f"- {x}" for x in lignes[:limite]) + (f"\n... et {len(lignes) - limite} autre(s)." if len(lignes) > limite else "")
+
+
+def h_transferts(c: Ctx) -> str:
+    kw = {}
+    if a_une_periode(c.n):
+        debut, fin, _ = periode(c.n)
+        kw = {"date_debut": debut.isoformat(), "date_fin": fin.isoformat()}
+    t = c.lire("lister_transferts", **kw)
+    return _liste("Derniers transferts :", [f"{fr(x['date_transfert'])} : {ar(x['montant'])} de {x['source_libelle']} vers {x['destination_libelle']}"
+                                            + (" (annulé)" if x["statut"] == "ANNULE" else "") for x in t], "Aucun transfert sur la période.")
+
+
+def h_commandes(c: Ctx) -> str:
+    sens = "CLIENT" if re.search(r"clients?", c.n) else "FOURNISSEUR" if re.search(r"fournisseurs?", c.n) else None
+    type_c = "DEVIS" if "devis" in c.n else "BON_COMMANDE" if re.search(r"bons?", c.n) else None
+    if sens == "FOURNISSEUR":
+        conseil.lien(c, "commandes-achats", "Ouvrir les commandes fournisseurs")
+    liste = [x for x in c.lire("lister_commandes", sens=sens, type_commande=type_c, statut="OUVERTE") if x["reste_a_facturer"] > 0]
+    total = sum(x["reste_a_facturer"] for x in liste)
+    return _liste(f"{pluriel(len(liste), 'commande')} à facturer ou à régler, pour {ar(total)} :",
+                  [f"{x['numero_document'] or x['reference']} ({'devis' if x['type_commande'] == 'DEVIS' else 'bon'} {x['sens'].lower()}) : {x['tiers_nom']}, "
+                   f"{ar(x['reste_a_facturer'])}, paiement prévu le {fr(x['date_paiement_prevue'])}"
+                   + (" (règlement à valider)" if x["recette_enregistree"] else "") for x in liste], "Aucune commande en attente.")
+
+
+def h_liste_previsions(c: Ctx) -> str:
+    d = c.lire("lister_previsions")
+    if re.search(r"recurren", c.n):
+        return _liste("Prévisions récurrentes actives :", [f"{x['libelle']} : {ar(x['montant'])}, prochaine date {fr(x['prochaine_date']) if x['prochaine_date'] else 'aucune'}"
+                                                           for x in d["recurrentes"] if x["actif"]], "Aucune prévision récurrente active.")
+    prevues = [x for x in d["previsions"] if x["statut"] == "PREVU"]
+    retard = bool(re.search(r"retard|depasse|echu", c.n))
+    if retard:
+        prevues = [x for x in prevues if x["date_prevue"] < date.today().isoformat()]
+    return _liste("Prévisions en retard :" if retard else "Prochaines prévisions en attente :",
+                  [f"{fr(x['date_prevue'])} : {'encaissement' if x['type_prevision'] == 'ENCAISSEMENT' else 'décaissement'} de {ar(x['montant'])}, {x['libelle']}" for x in prevues],
+                  "Aucune prévision en retard." if retard else "Aucune prévision en attente.")
+
+
+def h_clotures(c: Ctx) -> str:
+    d = c.lire("etat_clotures")
+    if not d["verrou"]:
+        return "Aucune période n'est clôturée."
+    derniere = next(x for x in d["clotures"] if x["actif"])
+    return f"La période est clôturée jusqu'au {fr(d['verrou'])} (par {derniere['utilisateur_nom']}). Aucune opération datée jusque-là ne peut être créée, validée ou annulée."
+
+
+def h_rappels(c: Ctx) -> str:
+    d = c.lire("rappels_clients")
+    etat = "L'envoi d'e-mails n'est pas configuré." if not d["envoi_configure"] else \
+        f"Envoi automatique {'activé' if d['automatique'] else 'désactivé'}{', mode test actif' if d['mode_test'] else ''}."
+    return etat + "\n" + _liste("Derniers rappels :", [f"{fr(str(x['date'])[:10])} : {x['client']}, {x['facture']} ({'envoyé' if x['statut'] == 'ENVOYE' else 'échec'})"
+                                                        for x in d["derniers_envois"]], "Aucun rappel envoyé.")
+
+
+def h_journal(c: Ctx) -> str:
+    kw = {}
+    if a_une_periode(c.n):
+        debut, fin, _ = periode(c.n)
+        kw = {"date_debut": debut.isoformat(), "date_fin": fin.isoformat()}
+    reference = re.search(r"(?i)\b(?:FAC-[CF]|REC|DEP|TRF|CMD)-\d{8}-[0-9A-F]{6}\b", c.texte)
+    if reference:
+        kw["recherche"] = reference.group().upper()
+    lignes = c.lire("journal_activite", **kw)
+    return _liste("Activité récente (les plus récentes d'abord) :", [f"{fr(str(x['date'])[:10])} {str(x['date'])[11:16]}, {x['utilisateur']} : {x['description']}" for x in lignes],
+                  "Aucun événement trouvé.")
+
+
+def h_notifications(c: Ctx) -> str:
+    n = c.lire("lister_notifications", non_lues=True)
+    return _liste(f"{pluriel(len(n), 'notification')} non lue(s) :", [x["message"] for x in n], "Aucune notification non lue.")
+
+
+def h_tiers(c: Ctx) -> str:
+    fournisseurs = bool(re.search(r"fournisseur", c.n))
+    modele, colonne, mot = (Fournisseur, "nom_fournisseur", "fournisseur") if fournisseurs else (Client, "nom_client", "client")
+    if fournisseurs:
+        conseil.lien(c, "tiers-achats", "Ouvrir les fournisseurs")
+    noms = [getattr(t, colonne) for t in c.db.scalars(select(modele).where(modele.actif.is_(True)).order_by(getattr(modele, colonne)))]
+    return _liste(f"{pluriel(len(noms), mot)} actif(s) (coordonnées dans {'Achats, Fournisseurs' if fournisseurs else 'Ventes, Clients'}) :", noms, f"Aucun {mot} actif.", 15)
+
+
+def h_action(c: Ctx, sujets: list[str]) -> str:
+    return "Je ne fais pas cette action moi-même. Voici comment procéder.\n" + h_guide(c, sujets)
+
+
+def h_guide(c: Ctx, sujets: list[str]) -> str:
+    s = guide.SUJETS[sujets[0]]
+    if s["page"]:
+        conseil.lien(c, s["page"], f"Ouvrir : {s['titre']}")
+    voisins = [guide.SUJETS[x]["titre"] for x in sujets[1:3]]
+    return f"{s['titre']}\n{s['texte']}" + (f"\nVoir aussi : {' ; '.join(voisins)}." if voisins else "")
 
 
 # ---------------------------------------------------------------- créations (avec confirmation)
@@ -291,8 +391,11 @@ def h_creation(c: Ctx) -> str:
             candidats = [x for x in comptes if x.type_compte.value == type_c]
             if mot in n and len(candidats) == 1:
                 compte = candidats[0]
+    modes = list(c.db.scalars(select(ModePaiement)))
+    compte, mode, possibles = completer_compte_mode(n, comptes, modes, compte, norm)
     if not compte:
-        manque.append("le compte (" + ", ".join(x.libelle_compte for x in comptes) + ")")
+        manque.append("le compte (" + ", ".join(x.libelle_compte for x in possibles) + ")" if possibles
+                      else "un compte compatible avec ce mode de paiement (créez-le dans Argent, onglet Comptes)")
 
     categories = [x for x in c.db.scalars(select(Categorie).where(Categorie.actif.is_(True))) if x.nature.value == nature]
     categorie = next((x for x in categories if norm(x.libelle_categorie) in n), None) or next(
@@ -303,8 +406,6 @@ def h_creation(c: Ctx) -> str:
     if manque:
         return "Il me manque : " + " ; ".join(manque) + ".\nExemple : « Enregistre une " + ("recette" if recette else "dépense") + " de 50 000 Ar en " + (categories[0].libelle_categorie if categories else "Ventes") + " sur " + (comptes[0].libelle_compte if comptes else "Caisse principale") + " pour vente comptoir »."
 
-    modes = list(c.db.scalars(select(ModePaiement)))
-    mode = next((x for x in modes if norm(x.libelle_mode).replace("_", " ") in n or norm(x.libelle_mode)[:6] in n), None) or next((x for x in modes if x.libelle_mode == "ESPECES"), modes[0] if modes else None)
     if not mode:
         return "Aucun mode de paiement n'est configuré."
     pour = re.search(r"(?i)\bpour\s+(.+?)[.!?]*$", texte)
@@ -318,15 +419,20 @@ def h_creation(c: Ctx) -> str:
 
 HANDLERS = {"explication": conseil.h_explication, "comparaison": conseil.h_comparaison, "faisabilite": conseil.h_faisabilite,
             "priorites": conseil.h_priorites, "aide": h_aide, "salut": h_salut, "solde": h_solde, "flux": h_flux, "categories": h_categories, "creances": h_creances, "dettes": h_dettes,
-            "budgets": h_budgets, "prevision": h_prevision, "alertes": h_alertes, "attente": h_attente, "dernieres": h_dernieres, "rapprochement": h_rapprochement}
+            "budgets": h_budgets, "prevision": h_prevision, "alertes": h_alertes, "attente": h_attente, "dernieres": h_dernieres, "rapprochement": h_rapprochement,
+            "transferts": h_transferts, "commandes": h_commandes, "liste_previsions": h_liste_previsions, "clotures": h_clotures, "rappels": h_rappels,
+            "journal": h_journal, "notifications": h_notifications, "tiers": h_tiers}
 
 
 # Écran proposé sous la réponse (bouton), par sujet. Les clés sont celles de PAGES dans frontend/src/App.jsx.
 LIENS = {"solde": ("comptes", "Voir les comptes"), "flux": ("rapports", "Ouvrir les rapports"), "categories": ("rapports", "Ouvrir les rapports"),
-         "creances": ("factures", "Ouvrir Créances et dettes"), "dettes": ("factures", "Ouvrir Créances et dettes"), "budgets": ("budgets", "Ouvrir les budgets"),
+         "creances": ("factures", "Ouvrir les créances"), "dettes": ("factures-achats", "Ouvrir les dettes"), "budgets": ("budgets", "Ouvrir les budgets"),
          "prevision": ("previsions", "Ouvrir les prévisions"), "alertes": ("notifications", "Voir les notifications"),
          "attente": ("validations", "Ouvrir les validations"), "dernieres": ("mouvements", "Voir les recettes et dépenses"),
-         "rapprochement": ("rapprochement", "Ouvrir le rapprochement")}
+         "rapprochement": ("rapprochement", "Ouvrir le rapprochement"), "transferts": ("transferts", "Ouvrir les transferts"),
+         "commandes": ("commandes", "Ouvrir les commandes clients"), "liste_previsions": ("previsions", "Ouvrir les prévisions"),
+         "clotures": ("clotures", "Ouvrir les clôtures"), "rappels": ("rappels", "Ouvrir les rappels"), "journal": ("journal", "Ouvrir le journal"),
+         "notifications": ("notifications", "Voir les notifications"), "tiers": ("tiers", "Ouvrir les clients")}
 
 
 def repondre(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[str, list[dict]]:
@@ -336,6 +442,16 @@ def repondre(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[st
     texte = fusionner_creation(historique) or texte  # réponse à « Il me manque… » : rattachée à la saisie d'origine
     c = Ctx(db, user, texte, norm(texte))
     try:
+        # « Comment créer… ? » demande le mode d'emploi : à examiner avant les saisies et les chiffres
+        if guide.QUESTION_USAGE.search(c.n):
+            sujets = guide.chercher(c.n)
+            if sujets:
+                return h_guide(c, sujets), c.propositions
+        saisie_ecran = CREATION.search(c.n) and guide.SAISIE_ECRAN.search(c.n)
+        if saisie_ecran or guide.ACTION_HUMAINE.search(c.n):
+            sujets = guide.chercher(c.n)
+            if sujets:
+                return h_action(c, sujets), c.propositions
         if CREATION.search(c.n):
             return conseil.router_creation(c), c.propositions
         cats = [x for x in db.scalars(select(Categorie).where(Categorie.actif.is_(True))) if len(norm(x.libelle_categorie)) >= 4 and re.search(rf"\b{re.escape(norm(x.libelle_categorie))}\b", c.n)]
@@ -350,6 +466,9 @@ def repondre(db: Session, user: Utilisateur, historique: list[dict]) -> tuple[st
             tiers_c, tiers_f = c.tiers(Client, "nom_client"), c.tiers(Fournisseur, "nom_fournisseur")
             nom = "creances" if tiers_c else "dettes" if tiers_f else None
         if not nom:
+            sujets = guide.chercher(c.n)  # « les mensualités », « clôture » : le mode d'emploi plutôt qu'un aveu d'incompréhension
+            if sujets:
+                return h_guide(c, sujets), c.propositions
             return "Je n'ai pas compris votre question.\n\n" + h_aide(c), []
         reponse = HANDLERS[nom](c)
         if nom in LIENS and not db.info.get("assistant_liens"):

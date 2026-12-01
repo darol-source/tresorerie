@@ -7,6 +7,7 @@
     cp .env.example .env                                    # puis renseigner DATABASE_URL et SECRET_KEY
     # MySQL : CREATE DATABASE tresorerie CHARACTER SET utf8mb4;
     python -m app.migrate_v2                                # SI tu as deja une base v1 : ajoute les nouvelles tables et la colonne id_facture
+    python -m app.migrate_v19                               # SI base existante : un fournisseur peut aussi etre un client (colonne client.id_fournisseur_lie)
     python -m app.seed                                      # tables + roles + admin + comptes d'exemple
     uvicorn app.main:app --reload                           # docs : http://localhost:8000/docs
     pytest                                                  # test de bout en bout (SQLite)

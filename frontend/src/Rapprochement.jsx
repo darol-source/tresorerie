@@ -5,8 +5,9 @@ import { Alerte, Badge, Carte, Champ, Chargement, Kpi, Modal, PageTete, Vide, us
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate } from "./format.js";
 import { STATUT_MV, STATUT_RAPPRO } from "./libelles.js";
+import { AucunResultat, Filtres, Pagination, Th, ligneCliquable, useListe, useOptions, useCherche } from "./liste.jsx";
 
-export default function Rapprochement() {
+export default function Rapprochement({ cherche, onCherche }) {
   const { peut } = useAuth();
   const ui = useUI();
   const { donnees, chargement, erreur, recharger } = useChargement(() => api("/rapprochements"), []);
@@ -59,6 +60,16 @@ export default function Rapprochement() {
     catch (ex) { ui.erreur(ex.message); }
   };
 
+  const nomsComptes = useOptions(donnees, (x) => [x.compte_libelle, x.compte_libelle]);
+  const liste = useListe(donnees, {
+    texte: (x) => [x.compte_libelle, x.commentaire, x.ajustement_reference, Number(x.solde_reference), Number(x.ecart)],
+    filtres: { compte: (x, v) => x.compte_libelle === v, statut: (x, v) => x.statut === v, ecart: (x, v) => !!x.anomalie === (v === "oui") },
+    date: (x) => x.date_rapprochement,
+    tris: { date: (x) => x.date_rapprochement, compte: (x) => x.compte_libelle, ecart: (x) => Math.abs(Number(x.ecart)) },
+    tri: ["date", "desc"],
+  });
+
+  useCherche(cherche, (q) => liste.chercher(q), onCherche);
   if (erreur) return <Alerte ton="ko">{erreur}</Alerte>;
   if (chargement && !donnees) return <Chargement />;
   const rows = donnees || [];
@@ -70,10 +81,15 @@ export default function Rapprochement() {
         actions={peut("rapprocher") && <button className="btn btn-primaire" onClick={() => { setErr(""); setForm({ id_compte: "", date_rapprochement: aujourdhui(), solde_reference: "", commentaire: "" }); }}><Icone nom="plus" />Nouveau rapprochement</button>} />
 
       <Carte plat>
-        {rows.length ? <div className="table-defile"><table className="tableau">
-          <thead><tr><th>Date</th><th>Compte</th><th className="num">Solde réel / relevé</th><th className="num">Solde comptable</th><th className="num">Écart</th><th>Statut</th><th /></tr></thead>
-          <tbody>{rows.map((x) => (
-            <tr key={x.id_rapprochement} className="cliquable" onClick={() => ouvrir(x.id_rapprochement)}>
+        {rows.length > 0 && <Filtres liste={liste} recherche="Compte, commentaire, montant" periode={{ libelle: "Période" }} champs={[
+          { nom: "compte", libelle: "Compte", options: nomsComptes },
+          { nom: "statut", libelle: "Statut", options: Object.entries(STATUT_RAPPRO).map(([k, [l]]) => [k, l]) },
+          { nom: "ecart", libelle: "Écart", options: [["oui", "Avec écart"], ["non", "Sans écart"]] },
+        ]} />}
+        {rows.length && !liste.nombre ? <AucunResultat liste={liste} /> : rows.length ? <div className="table-defile"><table className="tableau">
+          <thead><tr><Th liste={liste} col="date">Date</Th><Th liste={liste} col="compte">Compte</Th><th className="num">Solde réel / relevé</th><th className="num">Solde comptable</th><Th liste={liste} col="ecart" num>Écart</Th><th>Statut</th><th /></tr></thead>
+          <tbody>{liste.visibles.map((x) => (
+            <tr key={x.id_rapprochement} {...ligneCliquable(() => ouvrir(x.id_rapprochement))}>
               <td>{fmtDate(x.date_rapprochement)}</td><td>{x.compte_libelle}</td><td className="num">{fmtAr(x.solde_reference)}</td><td className="num">{fmtAr(x.solde_comptable)}</td>
               <td className={`num ${x.anomalie ? "texte-ko" : "texte-ok"}`}><b>{fmtAr(x.ecart)}</b></td>
               <td><Badge ton={STATUT_RAPPRO[x.statut][1]}>{STATUT_RAPPRO[x.statut][0]}</Badge>{x.ajustement_reference && x.ajustement_statut !== "ANNULE" && <span className="sous">{x.ajustement_statut === "VALIDE" ? "Écart régularisé" : "Régularisation à valider"}</span>}</td>
@@ -81,6 +97,7 @@ export default function Rapprochement() {
             </tr>
           ))}</tbody>
         </table></div> : <Vide icone="rapprochement" titre="Aucun rapprochement" texte="Saisissez le solde réel d'une caisse ou le solde d'un relevé bancaire." />}
+        <Pagination liste={liste} />
       </Carte>
 
       {r && (

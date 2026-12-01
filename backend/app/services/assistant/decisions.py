@@ -103,7 +103,7 @@ def verdict_paiement(montant, solde, seuil, soldes_previsionnels, seuil_total, s
         raisons.append("Aucune échéance ni prévision à venir : seule la situation actuelle est évaluée.")
 
     if montant > D(seuil_validation):
-        raisons.append(f"Ce montant dépasse {ar(seuil_validation)} : la validation doit être faite par la direction (Directeur général ou Administrateur).")
+        raisons.append(f"Ce montant dépasse {ar(seuil_validation)} : gros montant à faire valider par la direction (comme toute opération, par le Directeur général).")
     return {"verdict": ("OUI", "ATTENTION", "NON")[niveau], "raisons": raisons, "solde_apres": apres, "montant": montant}
 
 

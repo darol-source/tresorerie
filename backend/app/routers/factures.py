@@ -1,17 +1,19 @@
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..database import get_db
+from ..database import get_db, verrouiller_ligne
 from ..deps import DG, RF, ROLES_SAISIE, ROLES_VALIDATION, get_current_user, require_roles
-from ..models import (Categorie, Client, Commande, EcheanceFacture, Facture, Fournisseur, MouvementTresorerie, Nature, SensCommande, StatutCommande,
+from ..models import (Categorie, Client, Commande, EcheanceFacture, Facture, FactureReelle, Fournisseur, Nature, SensCommande, StatutCommande,
                       TypeCommande, TypeFacture, TypeMouvement, Utilisateur)
-from ..schemas import AnnulationIn, FactureIn, FactureOut, MouvementIn, MouvementOut, PaiementIn
+from ..schemas import AnnulationIn, FactureIn, FactureOut, MouvementIn, MouvementOut, NumeroReelIn, PaiementIn
 from ..config import settings
-from ..services.commandes import reste_commande
+from ..services import documents
+from ..services.audit import journaliser
+from ..services.commandes import reglement_direct, reste_commande
 from ..services.factures import construire_plan, enrichir, payes_par_facture
 from ..services.tresorerie import D, generer_reference
 from .mouvements import creer_mouvement
@@ -24,6 +26,22 @@ def charger_facture(db: Session, id_facture: int) -> Facture:
     if not f:
         raise HTTPException(404, "Facture introuvable")
     return f
+
+
+def verifier_numero_reel(db: Session, type_facture: TypeFacture, id_client: int | None, id_fournisseur: int | None,
+                         numero: str | None, sauf: int | None = None) -> None:
+    """Une meme facture reelle ne s'enregistre pas deux fois pour le meme client ou fournisseur (hors factures annulees)."""
+    if not numero:
+        return
+    verrouiller_ligne(db, Client if id_client else Fournisseur, id_client or id_fournisseur)  # pas de saisies simultanees
+    stmt = (select(Facture).join(FactureReelle).where(
+        Facture.type_facture == type_facture, Facture.annulee.is_(False), Facture.id_client == id_client,
+        Facture.id_fournisseur == id_fournisseur, func.lower(FactureReelle.numero) == numero.lower()))
+    if sauf:
+        stmt = stmt.where(Facture.id_facture != sauf)
+    autre = db.scalars(stmt).unique().first()
+    if autre:
+        raise HTTPException(400, f"La facture {numero} est déjà enregistrée pour ce tiers ({autre.reference})")
 
 
 @router.get("", response_model=list[FactureOut])
@@ -78,7 +96,7 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
         data.date_echeance = plan[-1][1]  # l'echeance de la facture est celle de la derniere mensualite
     if regle and not data.id_commande:
         if creance:
-            raise HTTPException(400, "Une creance se cree a partir d'un bon de commande client confirme (page Devis et commandes)")
+            raise HTTPException(400, "Une creance se cree a partir d'un bon de commande client confirme (menu Ventes)")
         # dette directe : uniquement hors categorie d'achat (un achat passe par un bon de commande fournisseur)
         if not data.id_categorie:
             raise HTTPException(400, "Choisissez la categorie de la dette (hors achat) ; un achat se cree a partir d'un bon de commande fournisseur")
@@ -86,9 +104,9 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
         if not cat or not cat.actif or cat.nature != Nature.DEPENSE:
             raise HTTPException(400, "Categorie de depense inconnue ou inactive")
         if cat.exige_bon_commande:
-            raise HTTPException(400, "Une dette de categorie d'achat se cree a partir d'un bon de commande fournisseur confirme (page Devis et commandes)")
+            raise HTTPException(400, "Une dette de categorie d'achat se cree a partir d'un bon de commande fournisseur confirme (menu Achats)")
     if data.id_commande:  # facture issue d'une commande : sa part facturee sort de la prevision (pas de double comptage)
-        cmd = db.get(Commande, data.id_commande)
+        cmd = verrouiller_ligne(db, Commande, data.id_commande)
         if not cmd or cmd.statut != StatutCommande.OUVERTE:
             raise HTTPException(400, "Commande inexistante ou annulee")
         if cmd.type_commande != TypeCommande.BON_COMMANDE:
@@ -96,6 +114,9 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
         attendu = SensCommande.CLIENT if data.type_facture == TypeFacture.CREANCE else SensCommande.FOURNISSEUR
         if cmd.sens != attendu or cmd.id_client != data.id_client or cmd.id_fournisseur != data.id_fournisseur:
             raise HTTPException(400, "La facture ne correspond pas au client ou au fournisseur de la commande")
+        direct = reglement_direct(db, cmd.id_commande)
+        if direct:
+            raise HTTPException(400, f"Ce bon de commande a deja un reglement direct ({direct.reference}) : validez-le, ou annulez-le avant de creer la {nom}")
         data.id_categorie = cmd.id_categorie if not creance else None  # une dette issue d'un bon porte la categorie d'achat du bon
         reste = reste_commande(db, cmd)
         if D(data.montant) > reste:
@@ -105,8 +126,11 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
                 raise HTTPException(400, f"La {nom} doit porter sur la totalite du reste du bon de commande ({int(reste):,} Ar)".replace(",", " "))
             if data.date_echeance > cmd.date_paiement_prevue:
                 raise HTTPException(400, f"L'echeance de la {nom} ne peut pas depasser la date de paiement prevue du bon de commande")
+    verifier_numero_reel(db, data.type_facture, data.id_client, data.id_fournisseur, data.numero_reel)
     prefixe = "FAC-C" if data.type_facture == TypeFacture.CREANCE else "FAC-F"
-    f = Facture(**data.model_dump(exclude={"nb_mensualites", "date_premiere_echeance"}), reference=generer_reference(prefixe), id_utilisateur=user.id_utilisateur)
+    f = Facture(**data.model_dump(exclude={"nb_mensualites", "date_premiere_echeance", "numero_reel"}), reference=generer_reference(prefixe), id_utilisateur=user.id_utilisateur)
+    if data.numero_reel:
+        f.reelle = FactureReelle(numero=data.numero_reel)
     for i, (montant, jour) in enumerate(plan, 1):
         f.plan_echeances.append(EcheanceFacture(numero=i, date_echeance=jour, montant=montant))
     db.add(f)
@@ -117,6 +141,7 @@ def creer(data: FactureIn, db: Session = Depends(get_db), user: Utilisateur = De
 @router.post("/{id_facture}/annuler", response_model=FactureOut)
 def annuler(id_facture: int, data: AnnulationIn, db: Session = Depends(get_db),
             _=Depends(require_roles(*ROLES_VALIDATION))):
+    verrouiller_ligne(db, Facture, id_facture)  # pas de paiement valide pendant l'annulation
     f = charger_facture(db, id_facture)
     payes = payes_par_facture(db)
     if payes.get(id_facture, Decimal("0")) > 0:
@@ -124,6 +149,51 @@ def annuler(id_facture: int, data: AnnulationIn, db: Session = Depends(get_db),
     f.annulee = True
     db.commit()
     return enrichir(f, payes)
+
+
+def facture_modifiable(db: Session, id_facture: int) -> Facture:
+    verrouiller_ligne(db, Facture, id_facture)
+    f = charger_facture(db, id_facture)
+    if f.annulee:
+        raise HTTPException(400, "Cette facture est annulée")
+    return f
+
+
+@router.put("/{id_facture}/numero-reel", response_model=FactureOut)
+def renseigner_numero(id_facture: int, data: NumeroReelIn, db: Session = Depends(get_db), _=Depends(require_roles(*ROLES_SAISIE))):
+    """Saisit, corrige ou efface le numero de la facture reelle ; chaque changement est inscrit au journal."""
+    f = facture_modifiable(db, id_facture)
+    avant = f.numero_reel
+    if data.numero_reel != avant:
+        verifier_numero_reel(db, f.type_facture, f.id_client, f.id_fournisseur, data.numero_reel, id_facture)
+        f.reelle = f.reelle or FactureReelle()
+        f.reelle.numero = data.numero_reel
+        journaliser(db, "FACTURE_NUMERO_REEL", f"Numéro de facture réelle de {f.reference} : {avant or '(vide)'} → {data.numero_reel or '(vide)'}",
+                    entite="FACTURE", id_entite=id_facture, reference=f.reference, details={"avant": avant, "apres": data.numero_reel})
+        db.commit()
+    return enrichir(f, payes_par_facture(db))
+
+
+@router.post("/{id_facture}/document", response_model=FactureOut)
+async def joindre_document(id_facture: int, fichier: UploadFile = File(...), db: Session = Depends(get_db),
+                           _=Depends(require_roles(*ROLES_SAISIE))):
+    contenu, extension = await documents.lire_document(fichier, (".pdf", ".jpg", ".png"))
+    f = facture_modifiable(db, id_facture)
+    if f.a_document:  # le document d'origine est une preuve : il ne se remplace pas
+        raise HTTPException(400, "Cette facture a déjà son document")
+    f.reelle = f.reelle or FactureReelle()
+    f.reelle.fichier = documents.enregistrer(contenu, extension)
+    journaliser(db, "FACTURE_DOCUMENT", f"Document joint à la facture {f.reference}", entite="FACTURE", id_entite=id_facture, reference=f.reference)
+    db.commit()
+    return enrichir(f, payes_par_facture(db))
+
+
+@router.get("/{id_facture}/document")
+def telecharger_document(id_facture: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
+    f = charger_facture(db, id_facture)
+    if not f.a_document:
+        raise HTTPException(404, "Aucun document joint")
+    return documents.envoyer(f.reelle.fichier)
 
 
 @router.post("/{id_facture}/paiements", response_model=MouvementOut, status_code=201)

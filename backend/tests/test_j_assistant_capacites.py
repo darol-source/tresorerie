@@ -40,10 +40,12 @@ def donnees(client, h, ref):
     Les factures sont de 1990 : plus anciennes que celles des autres tests, elles sont donc en tete des listes de retard."""
     compte = client.post("/api/comptes", json={"libelle_compte": "Compte J assistant", "type_compte": "BANQUE", "devise": "MGA",
                                                "solde_initial": "10000000", "date_ouverture": "2019-01-01"}, headers=h).json()
+    virement = next(m["id_mode"] for m in client.get("/api/modes-paiement", headers=h).json() if m["libelle_mode"] == "VIREMENT")
     for date_mv, type_mv, cat, montant in (("2019-03-10", "ENCAISSEMENT", "Ventes", "1000000"), ("2019-03-12", "DECAISSEMENT", "Achats", "400000"),
                                            ("2019-04-05", "ENCAISSEMENT", "Ventes", "1500000"), ("2019-04-06", "DECAISSEMENT", "Achats", "700000")):
         r = client.post("/api/mouvements", json={"date_mouvement": date_mv, "libelle": "donnees assistant", "montant": montant, "type_mouvement": type_mv,
-                                                 "id_compte": compte["id_compte"], "id_categorie": ref["cats"][cat], "id_mode": ref["mode"]}, headers=h)
+                                                 "id_compte": compte["id_compte"], "id_categorie": ref["cats"][cat], "id_mode": virement,
+                                                 "reference_paiement": f"J-{date_mv}-{type_mv}"}, headers=h)
         assert r.status_code == 201, r.text
         assert client.post(f"/api/mouvements/{r.json()['id_mouvement']}/valider", headers=h).status_code == 200
     cl = client.post("/api/clients", json={"nom_client": "Client J retard"}, headers=h).json()
@@ -65,7 +67,7 @@ def test_comparaison_chiffres_recoupes_avec_l_api(client, h, donnees):
     assert D(mars["total_recettes"]) - D(mars["total_depenses"]) == 600_000
     assert D(avril["total_recettes"]) - D(avril["total_depenses"]) == 800_000
     assert "résultat net progresse de 200 000 Ar" in texte  # avril (recent) par rapport a mars
-    assert f"Ventes (recettes) : 1 000 000 Ar → 1 500 000 Ar, +500 000 Ar" in texte
+    assert "Ventes (recettes) : 1 000 000 Ar → 1 500 000 Ar, +500 000 Ar" in texte
     assert f"Achats (dépenses) : 400 000 Ar → 700 000 Ar, {MOINS}300 000 Ar" in texte
     assert "pas d'un bénéfice comptable" in texte and "Source :" in texte
     assert r["liens"] == [{"page": "rapports", "libelle": "Ouvrir les rapports"}]
@@ -176,14 +178,14 @@ def _utilisateur(client, h, role, email):
 
 
 def test_le_conseil_est_reserve_aux_roles_d_audit(client, h, donnees):
-    caissier = _utilisateur(client, h, "CAISSIER", "caissier.j@societe.mg")
+    caissier = _utilisateur(client, h, "CAISSIER", "caissier.conseil@societe.mg")
     for question in ("Puis-je payer 1 000 Ar ?", "Quelles sont mes priorités ?", "Pourquoi ma trésorerie a baissé ?",
                      "Compare mars 2019 et avril 2019"):
         assert "réservée aux rôles" in parler(client, caissier, question)["reponse"], question
     # la lecture simple garde les acces actuels
     assert "Source" not in parler(client, caissier, "Quel est mon solde ?")["reponse"]
 
-    comptable = _utilisateur(client, h, "COMPTABLE", "comptable.j@societe.mg")
+    comptable = _utilisateur(client, h, "COMPTABLE", "comptable.conseil@societe.mg")
     assert "Source :" in parler(client, comptable, "Quelles sont mes priorités ?")["reponse"]
     r = parler(client, comptable, "Prévois un encaissement de 1 000 Ar le 15/12/2030 en Ventes")  # le comptable ne saisit pas
     assert r["propositions"] == [] and "rôle" in r["reponse"]

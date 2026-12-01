@@ -5,10 +5,11 @@ import { Alerte, Badge, Carte, Champ, Chargement, Modal, PageTete, Vide, useChar
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate, lendemain } from "./format.js";
 import { STATUT_MV } from "./libelles.js";
+import { AucunResultat, Filtres, Pagination, Th, useListe, useOptions, useCherche } from "./liste.jsx";
 
 const vide = () => ({ id_compte_source: "", id_compte_destination: "", montant: "", date_transfert: aujourdhui(), motif: "" });
 
-export default function Transferts() {
+export default function Transferts({ ouvrir, onOuvert, cherche, onCherche }) {
   const { peut } = useAuth();
   const ui = useUI();
   const { donnees: etatCloture } = useChargement(() => api("/clotures/etat"), []);
@@ -17,9 +18,22 @@ export default function Transferts() {
   const [comptes, setComptes] = useState([]);
   const [form, setForm] = useState(null);
   const [err, setErr] = useState("");
+  useEffect(() => { if (ouvrir) { setErr(""); setForm(vide()); onOuvert(); } }, [ouvrir]); // eslint-disable-line react-hooks/exhaustive-deps
   const chargerComptes = useCallback(() => api("/comptes?actifs_seulement=true").then(setComptes).catch((e) => ui.erreur(e.message)), []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { chargerComptes(); }, [chargerComptes]);
 
+  const sources = useOptions(donnees, (t) => [t.source_libelle, t.source_libelle]);
+  const destinations = useOptions(donnees, (t) => [t.destination_libelle, t.destination_libelle]);
+  const tousComptes = [...new Map([...sources, ...destinations])].sort((a, b) => a[1].localeCompare(b[1], "fr"));
+  const liste = useListe(donnees, {
+    texte: (t) => [t.reference, t.motif, t.source_libelle, t.destination_libelle, Number(t.montant)],
+    filtres: { compte: (t, v) => t.source_libelle === v || t.destination_libelle === v, statut: (t, v) => t.statut === v },
+    date: (t) => t.date_transfert,
+    tris: { date: (t) => t.date_transfert, reference: (t) => t.reference, source: (t) => t.source_libelle, destination: (t) => t.destination_libelle, montant: (t) => Number(t.montant) },
+    tri: ["date", "desc"],
+  });
+
+  useCherche(cherche, (q) => liste.chercher(q), onCherche);
   if (erreur) return <Alerte ton="ko">{erreur}</Alerte>;
   if (chargement && !donnees) return <Chargement />;
   const source = comptes.find((c) => String(c.id_compte) === String(form?.id_compte_source));
@@ -47,10 +61,14 @@ export default function Transferts() {
       <PageTete titre="Transferts de fonds" sousTitre="Un transfert interne répartit l'argent entre les comptes sans changer le total de la trésorerie."
         actions={peut("saisir") && <button className="btn btn-primaire" onClick={() => { setErr(""); setForm(vide()); }}><Icone nom="plus" />Nouveau transfert</button>} />
       <Carte plat>
-        {rows.length ? (
+        {rows.length > 0 && <Filtres liste={liste} recherche="Référence, motif, compte, montant" periode={{ libelle: "Période" }} champs={[
+          { nom: "compte", libelle: "Compte (source ou destination)", options: tousComptes },
+          { nom: "statut", libelle: "Statut", options: [["VALIDE", "Validé"], ["ANNULE", "Annulé"]] },
+        ]} />}
+        {rows.length && !liste.nombre ? <AucunResultat liste={liste} /> : rows.length ? (
           <div className="table-defile"><table className="tableau">
-            <thead><tr><th>Date</th><th>Référence</th><th>De</th><th>Vers</th><th>Motif</th><th className="num">Montant</th><th>Statut</th><th /></tr></thead>
-            <tbody>{rows.map((t) => (
+            <thead><tr><Th liste={liste} col="date">Date</Th><Th liste={liste} col="reference">Référence</Th><Th liste={liste} col="source">De</Th><Th liste={liste} col="destination">Vers</Th><th>Motif</th><Th liste={liste} col="montant" num>Montant</Th><th>Statut</th><th /></tr></thead>
+            <tbody>{liste.visibles.map((t) => (
               <tr key={t.id_transfert}>
                 <td>{fmtDate(t.date_transfert)}</td><td>{t.reference}</td><td>{t.source_libelle}</td><td>{t.destination_libelle}</td>
                 <td>{t.motif || <span className="texte-doux">—</span>}{t.motif_annulation && <span className="sous">Annulé : {t.motif_annulation}</span>}</td>
@@ -61,6 +79,7 @@ export default function Transferts() {
             ))}</tbody>
           </table></div>
         ) : <Vide icone="transferts" titre="Aucun transfert" texte="Déplacez de l'argent d'une caisse vers une banque, par exemple." />}
+        <Pagination liste={liste} />
       </Carte>
 
       {form && (

@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ADMIN, DG, RF, get_current_user, require_roles
+from ..deps import DG, RF, get_current_user, require_roles
 from ..models import CompteTresorerie
 from ..schemas import CompteIn, CompteOut, CompteUpdate
 from ..services.tresorerie import D, solde_compte, soldes_comptes

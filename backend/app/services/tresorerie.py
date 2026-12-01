@@ -40,15 +40,6 @@ def somme_mouvements(db: Session, type_mouvement: TypeMouvement, id_compte: int 
     return D(db.scalar(stmt))
 
 
-def somme_transferts(db: Session, colonne, id_compte: int, fin: date | None = None) -> Decimal:
-    stmt = select(func.coalesce(func.sum(Transfert.montant), 0)).where(
-        colonne == id_compte, Transfert.statut == Statut.VALIDE
-    )
-    if fin:
-        stmt = stmt.where(Transfert.date_transfert <= fin)
-    return D(db.scalar(stmt))
-
-
 def soldes_comptes(db: Session, comptes: Iterable[CompteTresorerie], jusqua: date | None = None) -> dict[int, Decimal]:
     """SC = SI + RE - DE + TE - TS pour plusieurs comptes, en 3 requetes groupees (au lieu de 4 par compte).
 

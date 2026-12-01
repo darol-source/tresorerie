@@ -9,9 +9,10 @@ from ..database import get_db
 from ..deps import get_current_user
 from ..models import (Categorie, MouvementTresorerie, Statut, TypeFacture,
                       TypeMouvement, Utilisateur)
-from ..services import exports
+from ..services import comparaison, exports
 from ..services.audit import journaliser
 from ..services.factures import factures_ouvertes
+from ..services.previsions_recurrentes import synchroniser
 from ..services.tresorerie import D, perimetre, somme_mouvements, soldes_comptes, transferts_nets
 from . import mouvements as r_mouvements
 
@@ -71,6 +72,12 @@ def rapport_periode(debut: date, fin: date, db: Session = Depends(get_db), _=Dep
     return calculer_rapport(db, debut, fin)
 
 
+@router.get("/comparaison")
+def comparer_reel_prevu(mois: int = Query(6, ge=1, le=24), db: Session = Depends(get_db), _=Depends(get_current_user)):
+    synchroniser(db)  # les regles recurrentes alimentent les previsions
+    return comparaison.comparer(db, mois, date.today())
+
+
 @router.get("/periode/export")
 def exporter_rapport(debut: date, fin: date, fmt: str = FORMAT, db: Session = Depends(get_db), _=Depends(get_current_user)):
     r = calculer_rapport(db, debut, fin)
@@ -97,11 +104,11 @@ def exporter_rapport(debut: date, fin: date, fmt: str = FORMAT, db: Session = De
 def exporter_mouvements(date_debut: date | None = None, date_fin: date | None = None,
                         type_mouvement: TypeMouvement | None = None, statut: Statut | None = None,
                         id_compte: int | None = None, id_categorie: int | None = None, q: str | None = None,
-                        fmt: str = FORMAT, db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
+                        sans_justificatif: bool = False, fmt: str = FORMAT, db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
     lignes = r_mouvements.lister(
         date_debut=date_debut, date_fin=date_fin, type_mouvement=type_mouvement, statut=statut,
         id_compte=id_compte, id_categorie=id_categorie, id_client=None, id_fournisseur=None, q=q,
-        skip=0, limit=5000, db=db, _=user)
+        skip=0, limit=5000, sans_justificatif=sans_justificatif, db=db, _=user)
     entetes = ["Date", "Reference", "Libelle", "Type", "Categorie", "Compte", "Mode", "Reference paiement", "Montant", "Statut", "Saisi par"]
     data = [[m.date_mouvement, m.reference, m.libelle, m.type_mouvement.value, m.categorie_libelle, m.compte_libelle,
              m.mode_libelle, m.reference_paiement or "", D(m.montant), m.statut.value, m.utilisateur_nom] for m in lignes]
@@ -114,8 +121,8 @@ def exporter_mouvements(date_debut: date | None = None, date_fin: date | None = 
 def exporter_factures(type_facture: TypeFacture | None = None, fmt: str = FORMAT,
                       db: Session = Depends(get_db), _=Depends(get_current_user)):
     ouvertes = [f for f in factures_ouvertes(db) if not type_facture or f.type_facture == type_facture]
-    entetes = ["Reference", "Type", "Tiers", "Echeance", "Montant", "Paye", "Reste", "Jours de retard"]
-    data = [[f.reference, f.type_facture.value, f.tiers_nom, f.date_echeance, D(f.montant), f.montant_paye, f.reste,
+    entetes = ["Reference", "Facture reelle", "Type", "Tiers", "Echeance", "Montant", "Paye", "Reste", "Jours de retard"]
+    data = [[f.reference, f.numero_reel or "", f.type_facture.value, f.tiers_nom, f.date_echeance, D(f.montant), f.montant_paye, f.reste,
              f.jours_retard] for f in ouvertes]
     titre = "Etat des creances et dettes" if not type_facture else (
         "Etat des creances" if type_facture == TypeFacture.CREANCE else "Etat des dettes")

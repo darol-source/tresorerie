@@ -1,7 +1,7 @@
 """Previsions recurrentes : une regle (salaires, loyer...) produit de vraies previsions pour les 12 prochains mois.
 
 Ce sont des lignes normales de la table `prevision` : on peut donc les realiser, les annuler une par une, et le calcul du solde
-previsionnel n'a rien de special a savoir. Une occurrence existante (meme annulee ou realisee) n'est jamais regeneree."""
+previsionnel n'a rien de special a savoir. Un mois qui a deja son occurrence (meme annulee ou realisee) n'en recoit pas d'autre."""
 import calendar
 from datetime import date
 
@@ -39,10 +39,11 @@ def dates_prevues(rec: PrevisionRecurrente, depuis: date, jusqua: date) -> list[
 def generer(db: Session, rec: PrevisionRecurrente, aujourdhui: date | None = None) -> int:
     """Cree les occurrences manquantes (a partir d'aujourd'hui). Renvoie le nombre de previsions creees."""
     aujourdhui = aujourdhui or date.today()
-    existantes = set(db.scalars(select(Prevision.date_prevue).where(Prevision.id_recurrence == rec.id_recurrence)))
+    # une seule echeance par mois : un changement de jour ne double pas un mois deja realise, annule ou en cours de paiement
+    existantes = {(d.year, d.month) for d in db.scalars(select(Prevision.date_prevue).where(Prevision.id_recurrence == rec.id_recurrence))}
     n = 0
     for d in dates_prevues(rec, aujourdhui, ajouter_mois(aujourdhui, HORIZON_MOIS)):
-        if d not in existantes:
+        if (d.year, d.month) not in existantes:
             db.add(Prevision(type_prevision=rec.type_prevision, date_prevue=d, montant=rec.montant, libelle=rec.libelle,
                              id_categorie=rec.id_categorie, id_recurrence=rec.id_recurrence, id_utilisateur=rec.id_utilisateur))
             n += 1

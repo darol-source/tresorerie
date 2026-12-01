@@ -97,6 +97,7 @@ class CategorieIn(BaseModel):
 class CategorieOut(ORM, CategorieIn):
     id_categorie: int
     actif: bool
+    locative: bool = False
 
 
 class ClientIn(BaseModel):
@@ -109,6 +110,8 @@ class ClientIn(BaseModel):
 class ClientOut(ORM, ClientIn):
     id_client: int
     actif: bool
+    id_fournisseur_lie: int | None = None   # ce client est aussi ce fournisseur
+    fournisseur_lie_nom: str | None = None
 
 
 class FournisseurIn(BaseModel):
@@ -121,6 +124,12 @@ class FournisseurIn(BaseModel):
 class FournisseurOut(ORM, FournisseurIn):
     id_fournisseur: int
     actif: bool
+    id_client_lie: int | None = None        # ce fournisseur est aussi ce client
+    client_lie_nom: str | None = None
+
+
+class LierFournisseurIn(BaseModel):
+    id_fournisseur: int
 
 
 class ModeOut(ORM):
@@ -140,7 +149,11 @@ class MouvementIn(BaseModel):
     id_client: int | None = None
     id_fournisseur: int | None = None
     id_facture: int | None = None
+    id_commande: int | None = None       # bon de commande regle en une fois
     reference_paiement: str | None = Field(default=None, max_length=80)
+    id_rapprochement: int | None = None  # ecart de rapprochement que l'operation regularise
+    reponse_prevision: int | None = Field(default=None, ge=0)  # prevision payee par l'operation ; 0 = aucune
+    solder_prevision: bool = False  # paiement inferieur a la prevision : la cloturer entierement
 
     @field_validator("reference_paiement", mode="before")
     @classmethod
@@ -151,7 +164,16 @@ class MouvementIn(BaseModel):
         return v
 
 
+class PrevisionLieeOut(BaseModel):
+    id_prevision: int
+    libelle: str
+    montant: Montant
+    date_prevue: date
+    solder: bool
+
+
 class MouvementOut(ORM):
+    prevision_liee: PrevisionLieeOut | None = None
     id_mouvement: int
     reference: str
     date_mouvement: date
@@ -160,6 +182,7 @@ class MouvementOut(ORM):
     type_mouvement: TypeMouvement
     statut: Statut
     piece_justificative: str | None
+    justificatif: str | None = None     # PIECE, FACTURE, COMMANDE, RAPPROCHEMENT ; None : manquant
     reference_paiement: str | None = None
     id_commande: int | None = None
     id_compte: int
@@ -177,6 +200,7 @@ class MouvementOut(ORM):
     categorie_libelle: str
     mode_libelle: str
     utilisateur_nom: str
+    id_rapprochement: int | None = None
 
 
 class AnnulationIn(BaseModel):
@@ -221,6 +245,12 @@ class FactureIn(BaseModel):
     mode_reglement: Literal["UNE_FOIS", "PAR_MOIS"] = "UNE_FOIS"   # PAR_MOIS : plan de mensualites (DG ou responsable financier)
     nb_mensualites: int | None = Field(default=None, ge=2, le=60)
     date_premiere_echeance: date | None = None
+    numero_reel: str | None = Field(default=None, max_length=60)   # numero de la facture reelle, si elle existe deja
+
+    @field_validator("numero_reel")
+    @classmethod
+    def numero_propre(cls, v):
+        return (v or "").strip() or None
 
     @model_validator(mode="after")
     def coherence(self):
@@ -258,6 +288,18 @@ class FactureOut(ORM):
     date_echeance_courante: date | None = None      # echeance a regler maintenant (la plus ancienne non soldee)
     montant_echeance_courante: Montant = Decimal("0")
     numero_echeance_courante: int = 1
+    location: bool = False                          # creance issue d'un contrat de location
+    numero_reel: str | None = None                  # facture reelle
+    a_document: bool = False
+
+
+class NumeroReelIn(BaseModel):
+    numero_reel: str | None = Field(default=None, max_length=60)
+
+    @field_validator("numero_reel")
+    @classmethod
+    def numero_propre(cls, v):
+        return (v or "").strip() or None
 
 
 class PaiementIn(BaseModel):
@@ -305,6 +347,7 @@ class BudgetOut(ORM):
     # engage = reel valide + previsions de depense encore en attente dans la periode (alerte avant le depassement)
     depenses_prevues: Montant = Decimal("0")
     depenses_commandes: Montant = Decimal("0")  # bons de commande fournisseur non factures + factures issues de commandes restant a payer
+    depenses_dettes: Montant = Decimal("0")  # dettes hors achat (sans bon de commande) restant a payer
     engage: Montant = Decimal("0")
     engage_restant: Montant = Decimal("0")
     taux_engage: float | None = None
@@ -332,10 +375,17 @@ class PrevisionOut(ORM):
     id_compte: int | None
     statut: StatutPrevision
     id_mouvement: int | None
+    reservee_par: str | None = None  # reference de l'operation en attente qui la paiera
 
 
 class RealisationIn(BaseModel):
     id_mouvement: int
+    solder: bool = True
+
+
+class DoublonIn(BaseModel):
+    id_prevision: int | None = None  # vide : ce n'est pas la meme chose
+    solder: bool = False
 
 
 # ---------- Rapprochement ----------
@@ -460,6 +510,51 @@ class CommandeIn(BaseModel):
         return self
 
 
+class LocationIn(BaseModel):
+    type_commande: TypeCommande                      # DEVIS : projet de contrat ; BON_COMMANDE : contrat signe
+    numero_document: str = Field(min_length=1, max_length=60)
+    id_client: int
+    description: str = Field(min_length=1, max_length=255)   # ce qui est loue
+    date_commande: date                              # date du contrat
+    date_debut: date
+    date_fin: date
+    mode: Literal["UNE_FOIS", "PAR_MOIS"] = "UNE_FOIS"
+    montant: Montant | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)   # en une fois : montant total
+    date_paiement_prevue: date | None = None
+    loyer: Montant | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)     # par mois
+    nb_mensualites: int | None = Field(default=None, ge=2, le=60)
+    date_premiere_echeance: date | None = None
+
+    @field_validator("numero_document", "description", mode="before")
+    @classmethod
+    def sans_blancs(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def coherence(self):
+        if self.date_fin < self.date_debut:
+            raise ValueError("La fin de la location ne peut pas preceder son debut")
+        if self.mode == "UNE_FOIS":
+            if self.montant is None or self.date_paiement_prevue is None:
+                raise ValueError("Indiquez le montant et la date de paiement prevue")
+            if self.date_paiement_prevue < self.date_commande:
+                raise ValueError("Le paiement prevu ne peut pas preceder la date du contrat")
+        else:
+            if self.loyer is None or self.nb_mensualites is None or self.date_premiere_echeance is None:
+                raise ValueError("Indiquez le loyer mensuel, le nombre de mois et la date du premier loyer")
+            if self.date_premiere_echeance < self.date_commande:
+                raise ValueError("Le premier loyer ne peut pas preceder la date du contrat")
+        return self
+
+
+class LocationOut(ORM):
+    date_debut: date
+    date_fin: date
+    mode: str
+    nb_mensualites: int | None
+    date_premiere_echeance: date | None
+
+
 class CommandeOut(ORM):
     id_commande: int
     reference: str
@@ -483,6 +578,25 @@ class CommandeOut(ORM):
     montant_encaisse: Montant = Decimal("0")        # regle en une fois par une recette validee
     recette_enregistree: bool = False                # un reglement en une fois (meme a valider) est deja lie a la commande
     avertissement: str | None = None                 # ex. budget depasse par ce bon de commande fournisseur
+    a_document: bool = False                         # PDF d'origine joint
+    location: LocationOut | None = None              # renseigne pour un contrat de location
+
+
+class LectureBonOut(BaseModel):
+    """Valeurs proposees a partir d'un PDF : rien n'est enregistre."""
+    numero_document: str | None
+    type_commande: TypeCommande | None
+    date_commande: date | None
+    date_paiement_prevue: date | None
+    montant: Montant | None
+    montant_ht: Montant | None
+    taxes: Montant | None
+    reference_client: str | None
+    description: str | None
+    tiers_nom: str | None
+    id_tiers: int | None
+    alertes: list[str]
+    deja_enregistree: str | None = None  # reference d'une commande portant deja ce numero
 
 
 # ---------- Previsions recurrentes ----------

@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     creance_sur_commande: bool = True
     # Idem pour les dettes fournisseurs : une dette naît d'un bon de commande fournisseur confirme
     dette_sur_commande: bool = True
+    # Aucune operation n'est validee sans justificatif (desactivable : utile aux anciens tests)
+    justificatif_obligatoire: bool = True
     cors_origins: str = "http://localhost:5173"
     upload_dir: str = "uploads"
     taille_max_fichier: int = 5 * 1024 * 1024

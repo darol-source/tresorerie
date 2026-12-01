@@ -4,6 +4,7 @@ import { useAuth } from "./auth.jsx";
 import { Alerte, Badge, Carte, Champ, Modal, PageTete, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
 import { fmtAr, fmtDate } from "./format.js";
+import { AucunResultat, Filtres, Pagination, Th, useListe } from "./liste.jsx";
 
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const finMoisPrecedent = () => { const d = new Date(); d.setDate(0); return iso(d); };
@@ -19,6 +20,14 @@ export default function Clotures() {
 
   const actives = (liste || []).filter((c) => c.actif);
   const verrou = actives.length ? actives[0].date_fin : null; // liste triée par date décroissante
+
+  const lignes = useListe(liste, {
+    texte: (c) => [fmtDate(c.date_fin), c.utilisateur_nom, c.commentaire, c.motif_reouverture],
+    filtres: { etat: (c, v) => c.actif === (v === "cloturee") },
+    date: (c) => c.date_fin,
+    tris: { date: (c) => c.date_fin, auteur: (c) => c.utilisateur_nom },
+    tri: ["date", "desc"],
+  });
 
   useEffect(() => {
     if (!form?.date_fin) return;
@@ -48,10 +57,13 @@ export default function Clotures() {
       <p className="texte-doux" style={{ margin: "0 0 14px" }}>{verrou ? `Période clôturée jusqu'au ${fmtDate(verrou)}.` : "Aucune période clôturée."} Pour corriger une erreur dans une période close, saisissez une écriture datée après la clôture (ou rouvrez la dernière clôture, avec un motif).</p>
 
       <Carte plat>
-        {chargement && !liste ? <div className="carte-corps">Chargement…</div> : (liste || []).length ? (
+        {(liste || []).length > 0 && <Filtres liste={lignes} recherche="Date, auteur, commentaire" periode={{ libelle: "Période" }} champs={[
+          { nom: "etat", libelle: "État", options: [["cloturee", "Clôturées"], ["rouverte", "Rouvertes"]] },
+        ]} />}
+        {chargement && !liste ? <div className="carte-corps">Chargement…</div> : (liste || []).length && !lignes.nombre ? <AucunResultat liste={lignes} /> : (liste || []).length ? (
           <div className="table-defile"><table className="tableau">
-            <thead><tr><th>Période jusqu'au</th><th>Clôturée par</th><th>Soldes à cette date</th><th>État</th><th /></tr></thead>
-            <tbody>{liste.map((c) => (
+            <thead><tr><Th liste={lignes} col="date">Période jusqu'au</Th><Th liste={lignes} col="auteur">Clôturée par</Th><th>Soldes à cette date</th><th>État</th><th /></tr></thead>
+            <tbody>{lignes.visibles.map((c) => (
               <tr key={c.id_cloture}>
                 <td><b>{fmtDate(c.date_fin)}</b>{c.commentaire && <span className="sous">{c.commentaire}</span>}</td>
                 <td>{c.utilisateur_nom}<span className="sous">{new Date(c.date_creation).toLocaleDateString("fr-FR")}</span></td>
@@ -62,6 +74,7 @@ export default function Clotures() {
             ))}</tbody>
           </table></div>
         ) : <Vide icone="historique" titre="Aucune clôture" texte="Clôturez par exemple chaque fin de mois, une fois les opérations validées et la caisse rapprochée." />}
+        <Pagination liste={lignes} />
       </Carte>
 
       {form && (

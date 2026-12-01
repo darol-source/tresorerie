@@ -1,13 +1,13 @@
-from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ADMIN, DG, RF, get_current_user, require_roles
+from ..deps import DG, RF, get_current_user, require_roles
 from ..models import Categorie, PrevisionRecurrente, StatutPrevision, Utilisateur
 from ..schemas import PrevisionRecurrenteIn, PrevisionRecurrenteOut
+from ..services import previsions_liees
 from ..services.previsions_recurrentes import generer, occurrences_a_venir, synchroniser
 from .previsions import verifier_categorie
 
@@ -63,8 +63,12 @@ def modifier(id_recurrence: int, data: PrevisionRecurrenteIn, db: Session = Depe
     for champ, valeur in data.model_dump().items():
         setattr(r, champ, valeur)
     if calendrier_change:
+        prises = previsions_liees.reservations(db)
+        gardees = [p for p in avant if p.id_prevision in prises]  # une saisie en attente les paie
         for p in avant:
-            db.delete(p)
+            if p not in gardees:
+                previsions_liees.oublier_liens(db, p.id_prevision)
+                db.delete(p)
         db.flush()
         generer(db, r)
     else:
@@ -81,7 +85,9 @@ def arreter(id_recurrence: int, db: Session = Depends(get_db), _=Depends(require
     if not r.actif:
         raise HTTPException(400, "Deja arretee")
     r.actif = False
+    prises = previsions_liees.reservations(db)
     for p in occurrences_a_venir(db, id_recurrence):
-        p.statut = StatutPrevision.ANNULE
+        if p.id_prevision not in prises:  # celle qu'une saisie en attente paie est conservee
+            p.statut = StatutPrevision.ANNULE
     db.commit()
     return sortie(db, charger(db, id_recurrence))

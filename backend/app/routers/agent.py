@@ -58,7 +58,8 @@ def chat(data: ChatIn, db: Session = Depends(get_db), user: Utilisateur = Depend
     except (anthropic.APIError, httpx.HTTPError) as e:
         raise HTTPException(502, f"Service IA indisponible ({e.__class__.__name__}). "
                                  "Verifiez que le fournisseur est demarre et que le modele est disponible.")
-    return {"reponse": reponse, "propositions": propositions}
+    # boutons « Ouvrir la page » prepares par l'assistant integre
+    return {"reponse": reponse, "propositions": propositions, "liens": db.info.pop("assistant_liens", [])}
 
 
 @router.post("/executer")

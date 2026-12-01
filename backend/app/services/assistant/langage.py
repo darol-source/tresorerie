@@ -57,6 +57,18 @@ INTENTIONS = {
 }
 
 
+INTENTIONS.update({
+    "transferts": [(r"transferts?", 6)],
+    "commandes": [(r"bons? de commande|\bdevis\b|\bcommandes?\b", 6)],
+    "liste_previsions": [(r"(liste|quelles|mes)( sont)?( les| des)? previsions|previsions? (en retard|saisies?|en attente|prevues?|recurrentes?)|recurrentes?", 10)],
+    "clotures": [(r"clotur", 7)],
+    "rappels": [(r"rappels? (envoye|par e ?mail|clients?)|historique des rappels|relances? envoyee|(mes|les|derniers) rappels", 7)],
+    "journal": [(r"journal|qui a (valide|saisi|annule|modifie|cree|fait|supprime)|activite recente", 8)],
+    "notifications": [(r"notifications?", 6)],
+    "tiers": [(r"(liste|combien)( des| de| de mes)? (clients|fournisseurs)\b(?!.*(retard|doi|paye|impaye))|(mes|quels sont les) (clients|fournisseurs) ?$", 7)],
+})
+
+
 def intention(n: str, categories_citees: bool = False) -> tuple[str | None, int]:
     meilleur, score = None, 0
     for nom, regles in INTENTIONS.items():
@@ -112,8 +124,12 @@ def a_une_periode(n: str) -> bool:
 
 
 
+# references generees par l'application, telles que norm() les ecrit (« FAC-F-20261130-2F9A5F » -> « fac f 20261130 2f9a5f »)
+REFERENCE = re.compile(r"\b(?:fac [cf]|rec|dep|trf|cmd) \d{8} [0-9a-f]{6}\b")
+
+
 def montant(n: str) -> Decimal | None:
-    sans_dates = re.sub(r"\d{1,2}/\d{1,2}(/\d{2,4})?", " ", n)
+    sans_dates = re.sub(r"\d{1,2}/\d{1,2}(/\d{2,4})?", " ", REFERENCE.sub(" ", n))
     for m in re.finditer(r"(\d+(?:[ .]\d{3})*(?:[.,]\d+)?)\s*(millions?|mille|milliers?|k)?(?![a-z0-9])", sans_dates):
         brut = m.group(1).replace(" ", "")
         if re.fullmatch(r"\d{1,3}(\.\d{3})+", brut):

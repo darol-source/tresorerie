@@ -5,23 +5,32 @@ import { Alerte, Badge, Barre, Carte, Champ, Chargement, Kpi, Modal, PageTete, V
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate } from "./format.js";
 import { STATUT_MV, TYPE_COMPTE } from "./libelles.js";
+import { AucunResultat, ChoixTri, Filtres, useListe, useCherche } from "./liste.jsx";
 
 const vide = () => ({ id: null, libelle_compte: "", type_compte: "CAISSE", numero_compte: "", banque: "", devise: "MGA", solde_initial: "0", seuil_minimum: "0", date_ouverture: aujourdhui() });
 
-export default function Comptes() {
+export default function Comptes({ cherche, onCherche }) {
   const { peut } = useAuth();
   const ui = useUI();
   const { donnees, chargement, erreur, recharger } = useChargement(() => api("/comptes"), []);
-  const [inactifs, setInactifs] = useState(false);
   const [form, setForm] = useState(null);
   const [err, setErr] = useState("");
   const [histo, setHisto] = useState(null);
 
+  const liste = useListe(donnees, {
+    texte: (c) => [c.libelle_compte, c.banque, c.numero_compte, Number(c.solde_actuel)],
+    filtres: { statut: (c, v) => (v === "tous" ? true : v === "faible" ? c.actif && c.solde_faible : c.actif === (v === "actif")), type: (c, v) => c.type_compte === v },
+    defauts: { statut: "actif" },
+    tris: { nom: (c) => c.libelle_compte, solde: (c) => Number(c.solde_actuel) },
+    tri: ["nom", "asc"], parPage: 1000,
+  });
+
+  useCherche(cherche, (q) => liste.chercher(q, { statut: "tous" }), onCherche);
   if (erreur) return <Alerte ton="ko">{erreur}</Alerte>;
   if (chargement && !donnees) return <Chargement />;
   const comptes = donnees || [];
   const actifs = comptes.filter((c) => c.actif);
-  const visibles = inactifs ? comptes : actifs;
+  const visibles = liste.resultat;
   const total = actifs.reduce((s, c) => s + Number(c.solde_actuel), 0);
   const maj = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
@@ -71,11 +80,10 @@ export default function Comptes() {
         <Kpi libelle="Comptes actifs" valeur={actifs.length} icone="comptes" />
         <Kpi libelle="Comptes sous le seuil" valeur={actifs.filter((c) => c.solde_faible).length} icone="alerte" ton={actifs.some((c) => c.solde_faible) ? "ko" : "ok"} />
       </div>
-      {comptes.some((c) => !c.actif) && (
-        <label className="texte-doux" style={{ display: "inline-flex", gap: 8, marginBottom: 14, alignItems: "center" }}>
-          <input type="checkbox" checked={inactifs} onChange={(e) => setInactifs(e.target.checked)} />Afficher les comptes inactifs
-        </label>
-      )}
+      {comptes.length > 0 && <Carte classe="carte-filtres" plat><Filtres liste={liste} recherche="Libellé, banque, numéro" champs={[
+        { nom: "statut", libelle: "Statut", tous: null, options: [["actif", "Actifs"], ["faible", "Sous le seuil"], ["inactif", "Inactifs"], ["tous", "Tous"]] },
+        { nom: "type", libelle: "Type", options: Object.entries(TYPE_COMPTE) },
+      ]}><ChoixTri liste={liste} options={[["nom:asc", "Libellé (A → Z)"], ["solde:desc", "Solde le plus élevé"], ["solde:asc", "Solde le plus bas"]]} /></Filtres></Carte>}
 
       {visibles.length ? (
         <div className="grille g-auto">
@@ -98,7 +106,7 @@ export default function Comptes() {
             </Carte>
           ))}
         </div>
-      ) : <Carte><Vide icone="comptes" titre="Aucun compte" texte="Créez une caisse ou un compte bancaire pour commencer." /></Carte>}
+      ) : comptes.length ? <Carte><AucunResultat liste={liste} /></Carte> : <Carte><Vide icone="comptes" titre="Aucun compte" texte="Créez une caisse ou un compte bancaire pour commencer." /></Carte>}
 
       {form && (
         <Modal titre={form.id ? "Modifier le compte" : "Nouveau compte"} onClose={() => setForm(null)} onSubmit={enregistrer} err={err}>

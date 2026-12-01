@@ -4,6 +4,7 @@ import { useAuth } from "./auth.jsx";
 import { Badge, Carte, Champ, Modal, Segment, Vide, useChargement, useUI } from "./ui.jsx";
 import { Icone } from "./icones.jsx";
 import { aujourdhui, fmtAr, fmtDate } from "./format.js";
+import { AucunResultat, Filtres, Pagination, Th, useListe } from "./liste.jsx";
 
 const FREQUENCE = { MENSUEL: "Chaque mois", TRIMESTRIEL: "Chaque trimestre", ANNUEL: "Chaque année" };
 const vide = () => ({ id: null, type_prevision: "DECAISSEMENT", libelle: "", montant: "", id_categorie: "", frequence: "MENSUEL", jour_du_mois: 28, date_debut: aujourdhui(), date_fin: "" });
@@ -18,6 +19,12 @@ export default function PrevisionsRecurrentes({ onChange }) {
   const [form, setForm] = useState(null);
   const [err, setErr] = useState("");
 
+  const liste = useListe(regles, {
+    texte: (r) => [r.libelle, r.categorie_libelle, Number(r.montant)],
+    filtres: { type: (r, v) => r.type_prevision === v, etat: (r, v) => r.actif === (v === "active") },
+    tris: { libelle: (r) => r.libelle, date: (r) => r.prochaine_date, montant: (r) => Number(r.montant) },
+    tri: ["date", "asc"],
+  });
   const maj = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const apres = () => { recharger(); onChange?.(); };
 
@@ -37,15 +44,19 @@ export default function PrevisionsRecurrentes({ onChange }) {
   };
   const editer = (r) => { setErr(""); setForm({ id: r.id_recurrence, type_prevision: r.type_prevision, libelle: r.libelle, montant: r.montant, id_categorie: r.id_categorie || "", frequence: r.frequence, jour_du_mois: r.jour_du_mois, date_debut: r.date_debut, date_fin: r.date_fin || "" }); };
 
-  const liste = regles || [];
+  const total = (regles || []).length;
   return (
     <>
       <Carte titre="Prévisions récurrentes" sousTitre="Salaires, loyer, abonnements : saisis une fois, programmés chaque mois"
         actions={peut("gerer") && <button className="btn btn-secondaire btn-sm" onClick={() => { setErr(""); setForm(vide()); }}><Icone nom="plus" taille={15} />Nouvelle récurrence</button>} plat>
-        {liste.length ? (
+        {total > 0 && <Filtres liste={liste} recherche="Libellé, catégorie, montant" champs={[
+          { nom: "type", libelle: "Type", options: [["ENCAISSEMENT", "Encaissements"], ["DECAISSEMENT", "Décaissements"]] },
+          { nom: "etat", libelle: "État", options: [["active", "Actives"], ["arretee", "Arrêtées"]] },
+        ]} />}
+        {total && !liste.nombre ? <AucunResultat liste={liste} /> : total ? (
           <div className="table-defile"><table className="tableau">
-            <thead><tr><th>Libellé</th><th>Type</th><th>Rythme</th><th>Prochaine date</th><th className="num">Montant</th><th>État</th><th /></tr></thead>
-            <tbody>{liste.map((r) => (
+            <thead><tr><Th liste={liste} col="libelle">Libellé</Th><th>Type</th><th>Rythme</th><Th liste={liste} col="date">Prochaine date</Th><Th liste={liste} col="montant" num>Montant</Th><th>État</th><th /></tr></thead>
+            <tbody>{liste.visibles.map((r) => (
               <tr key={r.id_recurrence}>
                 <td>{r.libelle}{r.categorie_libelle && <> <Badge ton="info">{r.categorie_libelle}</Badge></>}<span className="sous">{`depuis le ${fmtDate(r.date_debut)}${r.date_fin ? ` jusqu'au ${fmtDate(r.date_fin)}` : ""}`}</span></td>
                 <td><Badge ton={r.type_prevision === "ENCAISSEMENT" ? "ok" : "ko"}>{r.type_prevision === "ENCAISSEMENT" ? "Encaissement" : "Décaissement"}</Badge></td>
@@ -60,6 +71,7 @@ export default function PrevisionsRecurrentes({ onChange }) {
             ))}</tbody>
           </table></div>
         ) : <Vide icone="previsions" titre="Aucune récurrence" texte="Programmez par exemple les salaires du personnel une seule fois au lieu de les saisir chaque mois." />}
+        <Pagination liste={liste} />
       </Carte>
 
       {form && (

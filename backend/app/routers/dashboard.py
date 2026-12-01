@@ -1,16 +1,19 @@
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import extract, func, select
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import (Categorie, MouvementTresorerie, Statut, TypeMouvement)
+from ..models import Categorie, MouvementTresorerie, Statut, TypeMouvement, Utilisateur
+from ..services.decisionnel import tableau_decisionnel
 from ..services.factures import totaux_creances_dettes
-from ..services.tresorerie import (D, perimetre, somme_mouvements, soldes_comptes, transferts_nets_par_mois)
+from ..services.flux import evolution_mensuelle
+from ..services.previsions_recurrentes import synchroniser
+from ..services.tresorerie import D, perimetre, somme_mouvements, soldes_comptes
 from ..schemas import MouvementOut
 
 router = APIRouter(prefix="/dashboard", tags=["Tableau de bord"])
@@ -53,35 +56,12 @@ def tableau_de_bord(db: Session = Depends(get_db), _=Depends(get_current_user)):
             "solde": solde, "seuil_minimum": D(c.seuil_minimum), "solde_faible": solde < D(c.seuil_minimum),
         })
     solde_total = sum((s["solde"] for s in soldes), Decimal("0"))
-    solde_initial = per.solde_initial
 
     tr = somme_mouvements(db, ENC, ids_comptes=ids)
     td = somme_mouvements(db, DEC, ids_comptes=ids)
     taux_depenses = round(float(td / tr * 100), 2) if tr else None  # cas TR = 0
 
-    # Evolution : solde cumule de fin de mois sur le perimetre. Les transferts internes au perimetre s'annulent ;
-    # seuls ceux qui le traversent (vers/depuis un compte desactive) sont comptes, pour que le dernier point == solde_total.
-    lignes = db.execute(
-        select(extract("year", M.date_mouvement), extract("month", M.date_mouvement),
-               M.type_mouvement, func.sum(M.montant))
-        .where(M.statut == Statut.VALIDE, M.id_compte.in_(ids))
-        .group_by(extract("year", M.date_mouvement), extract("month", M.date_mouvement), M.type_mouvement)
-    ).all()
-    par_mois: dict[tuple[int, int], dict] = {}
-    for annee, mois, type_mv, montant in lignes:
-        cle = (int(annee), int(mois))
-        entree = par_mois.setdefault(cle, {"recettes": Decimal("0"), "depenses": Decimal("0")})
-        entree["recettes" if type_mv == ENC else "depenses"] += D(montant)
-    externes = transferts_nets_par_mois(db, ids)
-    for cle in externes:
-        par_mois.setdefault(cle, {"recettes": Decimal("0"), "depenses": Decimal("0")})
-    evolution, cumul = [], solde_initial
-    for (annee, mois) in sorted(par_mois):
-        e = par_mois[(annee, mois)]
-        ext = externes.get((annee, mois), Decimal("0"))
-        cumul += e["recettes"] - e["depenses"] + ext
-        evolution.append({"mois": f"{annee}-{mois:02d}", "recettes": e["recettes"],
-                          "depenses": e["depenses"], "transferts_externes": ext, "solde": cumul})
+    evolution = evolution_mensuelle(db, per)
 
     derniers = db.scalars(
         select(M).order_by(M.date_mouvement.desc(), M.id_mouvement.desc()).limit(8)
@@ -118,3 +98,11 @@ def tableau_de_bord(db: Session = Depends(get_db), _=Depends(get_current_user)):
         "devise": settings.devise_base,
         "comptes_exclus_devise": [{"id_compte": c.id_compte, "libelle": c.libelle_compte, "devise": c.devise} for c in per.exclus],
     }
+
+
+@router.get("/decisionnel")
+def decisionnel(periode: str = Query("mois", pattern="^(mois|trimestre|annee)$"), horizon: int = Query(90, ge=7, le=365),
+                db: Session = Depends(get_db), user: Utilisateur = Depends(get_current_user)):
+    """Indicateurs, projection, comparaisons et decisions proposees : tout ce qu'affiche l'ecran d'accueil."""
+    synchroniser(db)  # les previsions recurrentes entrent dans la projection et les budgets
+    return tableau_decisionnel(db, user.role_libelle, periode, horizon)

@@ -57,24 +57,25 @@ def _date(d: date) -> str:
 def construire(f: FactureOut, client: Client, etape: int) -> tuple[str, str, str]:
     """Retourne (objet, texte, html). etape < 0 : avant echeance ; 0 : jour J ; > 0 : retard."""
     ech = _date(f.date_echeance_courante or f.date_echeance)
+    numero = f.numero_reel or f.reference   # le client connait le numero de sa vraie facture
     if etape < 0:
         jours = ((f.date_echeance_courante or f.date_echeance) - date.today()).days
-        objet = f"Rappel : facture {f.reference} à échéance le {ech}"
+        objet = f"Rappel : facture {numero} à échéance le {ech}"
         intro = f"Nous vous rappelons que la facture ci-dessous arrive à échéance le {ech}" + (f" (dans {jours} jour(s))." if jours > 0 else ".")
         cloture = "Nous vous remercions de bien vouloir procéder à son règlement dans les délais."
     elif etape == 0:
-        objet = f"Facture {f.reference} : échéance aujourd'hui"
+        objet = f"Facture {numero} : échéance aujourd'hui"
         intro = "La facture ci-dessous arrive à échéance aujourd'hui."
         cloture = "Nous vous remercions de bien vouloir procéder à son règlement."
     else:
-        objet = f"Facture {f.reference} en retard de paiement ({f.jours_retard} jour(s))"
+        objet = f"Facture {numero} en retard de paiement ({f.jours_retard} jour(s))"
         intro = (f"Sauf erreur de notre part, la facture ci-dessous, échue le {ech}, reste impayée à ce jour "
                  f"({f.jours_retard} jour(s) de retard).")
         cloture = ("Nous vous remercions de bien vouloir régulariser cette situation rapidement. "
                    "Si vous avez déjà effectué ce paiement, merci de ne pas tenir compte de ce message.")
 
     lignes = [
-        ("Facture", f.reference), ("Date de la facture", _date(f.date_facture)), ("Échéance", ech),
+        ("Facture", numero), ("Date de la facture", _date(f.date_facture)), ("Échéance", ech),
         ("Montant de la facture", _ar(f.montant)), ("Déjà réglé", _ar(f.montant_paye)), ("Reste à payer", _ar(f.reste)),
         *([("Mensualité à régler", _ar(f.montant_echeance_courante))] if f.mode_reglement == "PAR_MOIS" else []),
     ]
@@ -202,7 +203,7 @@ def envoyer_manuel(db: Session, id_facture: int, id_utilisateur: int) -> RappelE
     client = db.get(Client, f.id_client)
     email = (client.email or "").strip() if client else ""
     if "@" not in email:
-        raise HTTPException(400, "Ce client n'a pas d'adresse e-mail : ajoutez-la dans Clients et fournisseurs")
+        raise HTTPException(400, "Ce client n'a pas d'adresse e-mail : ajoutez-la dans Ventes, onglet Clients")
     jours = (date.today() - (f.date_echeance_courante or f.date_echeance)).days
     etape = -1 if jours < 0 else 0 if jours == 0 else 1
     objet, texte, page = construire(f, client, etape)

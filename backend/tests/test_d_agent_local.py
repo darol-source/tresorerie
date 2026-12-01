@@ -132,6 +132,7 @@ def test_gemini_erreur_http_expliquee_sans_exposer_la_cle(client, h, monkeypatch
 
 def test_statut_ollama(client, h, monkeypatch):
     monkeypatch.setattr(settings, "agent_provider", "ollama")
+    monkeypatch.setattr(settings, "agent_repli_integre", False)  # on verifie ici le comportement sans repli
 
     def injoignable(*a, **k):
         raise httpx.ConnectError("refuse")
@@ -155,6 +156,7 @@ def test_statut_ollama(client, h, monkeypatch):
 
 def test_ollama_hors_ligne_donne_502(client, h, monkeypatch):
     monkeypatch.setattr(settings, "agent_provider", "ollama")
+    monkeypatch.setattr(settings, "agent_repli_integre", False)  # on verifie ici le comportement sans repli
 
     def echec(*a, **k):
         raise httpx.ConnectError("refuse")

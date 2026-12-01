@@ -2,16 +2,46 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Icone } from "./icones.jsx";
 
 /* ------------------------------------------------------------------ chargement de données */
-export function useChargement(fn, deps = []) {
-  const [etat, setEtat] = useState({ donnees: null, chargement: true, erreur: "" });
+// `intervalle` (ms) : met les données à jour toutes seules, sans clignotement ni message d'erreur si une mise à jour échoue.
+// `majA` : heure de la dernière mise à jour réussie.
+export function useChargement(fn, deps = [], { intervalle = 0 } = {}) {
+  const [etat, setEtat] = useState({ donnees: null, chargement: true, erreur: "", majA: null });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const recharger = useCallback(async () => {
-    setEtat((e) => ({ ...e, chargement: true }));
-    try { setEtat({ donnees: await fn(), chargement: false, erreur: "" }); }
-    catch (e) { setEtat((x) => ({ ...x, chargement: false, erreur: e.message })); }
+  const recharger = useCallback(async (silencieux = false) => {
+    const discret = silencieux === true; // (un clic passe un événement, pas `true`)
+    if (!discret) setEtat((e) => ({ ...e, chargement: true }));
+    try { setEtat({ donnees: await fn(), chargement: false, erreur: "", majA: new Date() }); }
+    catch (e) { setEtat((x) => ({ ...x, chargement: false, erreur: discret ? x.erreur : e.message })); }
   }, deps);
   useEffect(() => { recharger(); }, [recharger]);
+  useEffect(() => {
+    if (!intervalle) return undefined;
+    const t = setInterval(() => { if (!document.hidden) recharger(true); }, intervalle);
+    return () => clearInterval(t);
+  }, [recharger, intervalle]);
   return { ...etat, recharger };
+}
+
+// Montant qui « défile » de 0 à sa valeur à l'affichage (« 1 250 000 Ar »). Les textes à virgule ou sans nombre restent tels quels.
+function ValeurAnimee({ texte }) {
+  const [affiche, setAffiche] = useState(texte);
+  useEffect(() => {
+    const m = typeof texte === "string" ? texte.match(/^([^\d]*)(\d(?:[\d\s\u00a0\u202f]*\d)?)(\D*)$/) : null;
+    const reduit = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const cible = m ? parseInt(m[2].replace(/\D/g, ""), 10) : 0;
+    if (!m || reduit || !Number.isFinite(cible) || cible === 0) { setAffiche(texte); return undefined; }
+    const fmt = new Intl.NumberFormat("fr-FR");
+    let debut = null, raf = 0;
+    const pas = (t) => {
+      if (debut === null) debut = t;
+      const p = Math.min((t - debut) / 800, 1);
+      if (p < 1) { setAffiche(`${m[1]}${fmt.format(Math.round(cible * (1 - Math.pow(1 - p, 3))))}${m[3]}`); raf = requestAnimationFrame(pas); }
+      else setAffiche(texte);
+    };
+    raf = requestAnimationFrame(pas);
+    return () => cancelAnimationFrame(raf);
+  }, [texte]);
+  return <>{affiche}</>;
 }
 
 /* ------------------------------------------------------------------ notifications et dialogues */
@@ -132,7 +162,7 @@ export const Kpi = ({ libelle, valeur, ton = "neutre", icone, note }) => (
     <div className={`kpi-icone ton-${ton}`}>{icone && <Icone nom={icone} />}</div>
     <div className="kpi-texte">
       <span className="kpi-libelle">{libelle}</span>
-      <span className={`kpi-valeur ${ton === "ok" || ton === "ko" ? `texte-${ton}` : ""}`}>{valeur}</span>
+      <span className={`kpi-valeur ${ton === "ok" || ton === "ko" ? `texte-${ton}` : ""}`}><ValeurAnimee texte={valeur} /></span>
       {note && <span className="kpi-note">{note}</span>}
     </div>
   </div>
@@ -178,3 +208,40 @@ export const Segment = ({ valeur, options, onChange }) => (
 );
 
 export const Alerte = ({ ton = "attente", children }) => <div className={`bandeau ${ton}`}><Icone nom={ton === "ko" ? "alerte" : "info"} />{children}</div>;
+
+/* ------------------------------------------------------------------ menu « trois points » d'une ligne de tableau */
+// actions : [{ libelle, onClick, danger? }] ; les entrées fausses (action non permise) sont ignorées, et sans action rien ne s'affiche.
+// Le menu est positionné par rapport à l'écran (position: fixed) pour ne pas être coupé par le défilement horizontal du tableau.
+export function MenuActions({ actions }) {
+  const liste = (actions || []).filter(Boolean);
+  const [pos, setPos] = useState(null);
+  const bouton = useRef(null);
+  useEffect(() => {
+    if (!pos) return undefined;
+    const fermer = () => setPos(null);
+    const touche = (e) => { if (e.key === "Escape") fermer(); };
+    window.addEventListener("scroll", fermer, true);
+    window.addEventListener("resize", fermer);
+    window.addEventListener("keydown", touche);
+    return () => { window.removeEventListener("scroll", fermer, true); window.removeEventListener("resize", fermer); window.removeEventListener("keydown", touche); };
+  }, [pos]);
+  if (!liste.length) return null;
+  const ouvrir = () => {
+    if (pos) { setPos(null); return; }
+    const r = bouton.current.getBoundingClientRect();
+    const hauteur = liste.length * 38 + 14;
+    const enHaut = r.bottom + hauteur > window.innerHeight - 8 && r.top > hauteur; // pas assez de place dessous : le menu s'ouvre vers le haut
+    setPos({ droite: Math.max(8, window.innerWidth - r.right), haut: enHaut ? r.top - hauteur - 4 : r.bottom + 4 });
+  };
+  return (
+    <>
+      <button ref={bouton} type="button" className="menu-points" aria-label="Actions" aria-haspopup="menu" aria-expanded={!!pos} onClick={ouvrir}><span aria-hidden="true">⋮</span></button>
+      {pos && <>
+        <div className="menu-fond" onClick={() => setPos(null)} />
+        <div className="menu-liste" role="menu" style={{ top: pos.haut, right: pos.droite }}>
+          {liste.map((a) => <button key={a.libelle} type="button" role="menuitem" className={`menu-item ${a.danger ? "ko" : ""}`} onClick={() => { setPos(null); a.onClick(); }}>{a.libelle}</button>)}
+        </div>
+      </>}
+    </>
+  );
+}

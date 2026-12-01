@@ -5,13 +5,14 @@ import { Alerte, Badge, Carte, Champ, Chargement, Modal, PageTete, useChargement
 import { Icone } from "./icones.jsx";
 import { initiales } from "./format.js";
 import { ROLES_LIB } from "./libelles.js";
+import { AucunResultat, Filtres, Pagination, Th, useListe } from "./liste.jsx";
 
-const DROITS = [
-  ["ADMINISTRATEUR", "Tout, y compris la gestion des utilisateurs et des rôles."],
-  ["DIRECTEUR_GENERAL", "Saisie, validation de toutes les opérations (y compris au-delà de 500 000 Ar), budgets, prévisions, rapprochement, annulations."],
-  ["RESPONSABLE_FINANCIER", "Saisie, validation jusqu'à 500 000 Ar, budgets, prévisions, rapprochement, annulations, rappels par e-mail."],
-  ["CAISSIER", "Saisie des recettes, dépenses, transferts, factures et paiements. Ne valide rien."],
-  ["COMPTABLE", "Consultation, rapports et exports, création et import des rapprochements."],
+const DROITS = [ // doit refléter les droits appliqués par le serveur
+  ["ADMINISTRATEUR", "Gère les utilisateurs et leurs rôles, consulte le journal d'activité. N'a aucun accès à la trésorerie."],
+  ["DIRECTEUR_GENERAL", "Seul à valider (opérations, devis, rapprochements, clôtures) et à annuler les opérations validées, factures, commandes et transferts. Peut aussi tout saisir et gérer comptes, catégories, budgets, prévisions, rapprochements et rappels."],
+  ["RESPONSABLE_FINANCIER", "Saisit les opérations, commandes et factures ; gère comptes, catégories, budgets, prévisions, rapprochements et rappels par e-mail. Ne valide pas."],
+  ["CAISSIER", "Saisit les recettes, dépenses, transferts, commandes, factures et paiements. Ne valide pas."],
+  ["COMPTABLE", "Consulte la trésorerie, les rapports et le journal ; crée les rapprochements, importe les relevés et régularise les écarts. Ne saisit pas d'opération et ne valide pas."],
 ];
 const vide = () => ({ id: null, nom: "", prenom: "", email: "", mot_de_passe: "", id_role: "" });
 
@@ -23,6 +24,13 @@ export default function Utilisateurs() {
   const [form, setForm] = useState(null);
   const [mdp, setMdp] = useState(null);
   const [err, setErr] = useState("");
+
+  const liste = useListe(rows, {
+    texte: (u) => [`${u.prenom} ${u.nom}`, u.email],
+    filtres: { role: (u, v) => u.role_libelle === v, statut: (u, v) => u.actif === (v === "actif") },
+    tris: { nom: (u) => `${u.nom} ${u.prenom}`, role: (u) => ROLES_LIB[u.role_libelle] || u.role_libelle, statut: (u) => (u.actif ? "Actif" : "Inactif") },
+    tri: ["nom", "asc"],
+  });
 
   if (erreur) return <Alerte ton="ko">{erreur}</Alerte>;
   if (chargement && !rows) return <Chargement />;
@@ -54,9 +62,13 @@ export default function Utilisateurs() {
       <PageTete titre="Utilisateurs" sousTitre="Comptes d'accès et rôles. Chaque utilisateur a un seul rôle."
         actions={<button className="btn btn-primaire" onClick={() => { setErr(""); setForm(vide()); }}><Icone nom="plus" />Nouvel utilisateur</button>} />
       <Carte plat>
-        <div className="table-defile"><table className="tableau">
-          <thead><tr><th>Utilisateur</th><th>Rôle</th><th>Statut</th><th /></tr></thead>
-          <tbody>{(rows || []).map((u) => {
+        <Filtres liste={liste} recherche="Nom, adresse e-mail" champs={[
+          { nom: "role", libelle: "Rôle", options: Object.entries(ROLES_LIB) },
+          { nom: "statut", libelle: "Statut", options: [["actif", "Actifs"], ["inactif", "Inactifs"]] },
+        ]} />
+        {!liste.nombre ? <AucunResultat liste={liste} /> : <div className="table-defile"><table className="tableau">
+          <thead><tr><Th liste={liste} col="nom">Utilisateur</Th><Th liste={liste} col="role">Rôle</Th><Th liste={liste} col="statut">Statut</Th><th /></tr></thead>
+          <tbody>{liste.visibles.map((u) => {
             const soi = u.id_utilisateur === moi.id_utilisateur;
             return (
               <tr key={u.id_utilisateur} style={{ opacity: u.actif ? 1 : 0.55 }}>
@@ -71,10 +83,11 @@ export default function Utilisateurs() {
               </tr>
             );
           })}</tbody>
-        </table></div>
+        </table></div>}
+        <Pagination liste={liste} />
       </Carte>
 
-      <Carte titre="Ce que chaque rôle peut faire" sousTitre="Tous les rôles peuvent consulter. Les différences portent sur la saisie, la validation et l'administration." plat>
+      <Carte titre="Ce que chaque rôle peut faire" sousTitre="Tous les rôles, sauf l'administrateur, consultent la trésorerie." plat>
         <table className="tableau"><tbody>{DROITS.map(([cle, texte]) => <tr key={cle}><td style={{ whiteSpace: "nowrap" }}><b>{ROLES_LIB[cle]}</b></td><td>{texte}</td></tr>)}</tbody></table>
       </Carte>
 

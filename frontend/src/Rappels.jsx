@@ -5,13 +5,14 @@ import { Alerte, Badge, Carte, Chargement, PageTete, Vide, useChargement, useUI 
 import { Icone } from "./icones.jsx";
 import { fmtDateHeure } from "./format.js";
 import { STATUT_ENVOI } from "./libelles.js";
+import { AucunResultat, Filtres, Pagination, Th, useListe } from "./liste.jsx";
 
 const etape = (e) => (e === null || e === undefined ? "Manuel" : e < 0 ? `${-e} j avant l'échéance` : e === 0 ? "Jour de l'échéance" : `${e} j de retard`);
 
 export default function Rappels() {
   const { peut } = useAuth();
   const ui = useUI();
-  const { donnees: cfg, erreur, recharger: rechargerCfg } = useChargement(() => api("/rappels/config"), []);
+  const { donnees: cfg, erreur } = useChargement(() => api("/rappels/config"), []);
   const { donnees: histo, recharger: rechargerHisto } = useChargement(() => api("/rappels/historique"), []);
   const [apercu, setApercu] = useState(null);
   const [occupe, setOccupe] = useState(false);
@@ -34,6 +35,14 @@ export default function Rappels() {
     if (!a) return;
     try { const r = await api("/rappels/test", { method: "POST", body: { destinataire: a } }); ui.succes(`E-mail de test envoyé à ${r.envoye_a}`); } catch (e) { ui.erreur(e.message); }
   };
+
+  const envois = useListe(histo, {
+    texte: (h) => [h.facture_reference, h.client_nom, h.envoye_a],
+    filtres: { statut: (h, v) => h.statut === v, type: (h, v) => (v === "AUTO" ? h.type_rappel === "AUTO" : h.type_rappel !== "AUTO") },
+    date: (h) => h.date_envoi,
+    tris: { date: (h) => h.date_envoi, facture: (h) => h.facture_reference, client: (h) => h.client_nom },
+    tri: ["date", "desc"],
+  });
 
   if (erreur) return <Alerte ton="ko">{erreur}</Alerte>;
   if (!cfg) return <Chargement />;
@@ -71,13 +80,18 @@ export default function Rappels() {
       </div>
 
       <Carte titre="Historique des envois" plat>
-        {(histo || []).length ? <div className="table-defile"><table className="tableau">
-          <thead><tr><th>Date</th><th>Facture</th><th>Client</th><th>Type</th><th>Étape</th><th>Envoyé à</th><th>Statut</th></tr></thead>
-          <tbody>{histo.map((h) => (
+        {(histo || []).length > 0 && <Filtres liste={envois} recherche="Facture, client, adresse" periode={{ libelle: "Date d'envoi" }} champs={[
+          { nom: "statut", libelle: "Statut", options: Object.entries(STATUT_ENVOI).map(([k, [l]]) => [k, l]) },
+          { nom: "type", libelle: "Type", options: [["AUTO", "Automatiques"], ["MANUEL", "Manuels"]] },
+        ]} />}
+        {(histo || []).length && !envois.nombre ? <AucunResultat liste={envois} /> : (histo || []).length ? <div className="table-defile"><table className="tableau">
+          <thead><tr><Th liste={envois} col="date">Date</Th><Th liste={envois} col="facture">Facture</Th><Th liste={envois} col="client">Client</Th><th>Type</th><th>Étape</th><th>Envoyé à</th><th>Statut</th></tr></thead>
+          <tbody>{envois.visibles.map((h) => (
             <tr key={h.id_rappel}><td>{fmtDateHeure(h.date_envoi)}</td><td>{h.facture_reference}</td><td>{h.client_nom}</td><td>{h.type_rappel === "AUTO" ? "Automatique" : "Manuel"}</td><td>{etape(h.etape)}</td><td>{h.envoye_a}</td>
               <td><Badge ton={STATUT_ENVOI[h.statut]?.[1]} titre={h.erreur || ""}>{STATUT_ENVOI[h.statut]?.[0] || h.statut}</Badge></td></tr>
           ))}</tbody>
         </table></div> : <Vide icone="mail" titre="Aucun e-mail envoyé" />}
+        <Pagination liste={envois} />
       </Carte>
     </>
   );

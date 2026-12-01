@@ -1,6 +1,5 @@
 const nombre = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
 export const fmtAr = (n) => nombre.format(Number(n) || 0) + " Ar";
-export const fmtNombre = (n) => nombre.format(Number(n) || 0);
 export const fmtCompact = (n) => new Intl.NumberFormat("fr-FR", { notation: "compact" }).format(Number(n) || 0);
 export const fmtPct = (v) => (v === null || v === undefined ? "n/d" : `${nombre.format(v)} %`);
 

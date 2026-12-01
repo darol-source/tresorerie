@@ -33,6 +33,7 @@ const P = {
   portefeuille: <><rect x="3" y="6" width="18" height="14" rx="2" /><path d="M3 10h18M16 15h2" /></>,
   flecheHaut: <path d="M12 19V5M6 11l6-6 6 6" />,
   flecheBas: <path d="M12 5v14M6 13l6 6 6-6" />,
+  location: <><circle cx="8" cy="15" r="5" /><path d="M11.5 11.5L20 3M16 7l3 3M14 9l2 2" /></>,
   balance: <><path d="M12 3v18M5 21h14M5 7h14" /><path d="M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z" /></>,
 };
 

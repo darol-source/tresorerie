@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..database import get_db
+from ..database import get_db, verrouiller_ligne
 from ..deps import ROLES_SAISIE, ROLES_VALIDATION, get_current_user, require_roles
 from ..models import CompteTresorerie, Statut, Transfert, Utilisateur
 from ..schemas import AnnulationIn, TransfertIn, TransfertOut
@@ -54,7 +54,7 @@ def creer(data: TransfertIn, db: Session = Depends(get_db), user: Utilisateur = 
 @router.post("/{id_transfert}/annuler", response_model=TransfertOut)
 def annuler(id_transfert: int, data: AnnulationIn, db: Session = Depends(get_db),
             _=Depends(require_roles(*ROLES_VALIDATION))):
-    transfert = db.get(Transfert, id_transfert)
+    transfert = verrouiller_ligne(db, Transfert, id_transfert)
     if not transfert:
         raise HTTPException(404, "Transfert introuvable")
     if transfert.statut == Statut.ANNULE:

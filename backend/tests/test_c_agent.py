@@ -97,7 +97,7 @@ def test_roles(client, h, ha, faux):
 
     f = faux(outil("proposer_creation_client", {"nom": "Interdit"}), texte("Impossible."))
     assert chat(client, hc).json()["propositions"] == []
-    assert "role" in f.appels[1]["messages"][-1]["content"][0]["content"]
+    assert "rôle" in f.appels[1]["messages"][-1]["content"][0]["content"]
 
     faux(outil("proposer_creation_client", {"nom": "Via admin"}), texte("ok"))
     token = chat(client, h).json()["propositions"][0]["token"]

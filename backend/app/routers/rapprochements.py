@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -8,12 +8,11 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ADMIN, COMPTABLE, DG, RF, ROLES_VALIDATION, get_current_user, require_roles
-from ..models import (CompteTresorerie, LigneReleve, MouvementTresorerie, Rapprochement,
+from ..deps import COMPTABLE, DG, RF, ROLES_VALIDATION, get_current_user, require_roles
+from ..models import (CompteTresorerie, LigneReleve, MouvementTresorerie, Nature, Rapprochement,
                       Statut, StatutRapprochement, Transfert, TypeMouvement, Utilisateur)
-from ..models import Categorie, ModePaiement, Nature, Statut, TypeMouvement
+from ..services.ecarts import a_regulariser, categorie_ecart, proposition
 from ..schemas import MouvementIn, RapprochementIn, RapprochementOut, RegularisationIn, ValidationRapprochementIn
-from ..services.cloture import date_verrou
 from .mouvements import creer_mouvement
 from ..services.audit import journaliser
 from ..services.tresorerie import D, solde_compte
@@ -89,6 +88,8 @@ def creer(data: RapprochementIn, db: Session = Depends(get_db), user: Utilisateu
         commentaire=data.commentaire, id_utilisateur=user.id_utilisateur,
     )
     db.add(r)
+    if r.ecart:  # la categorie d'ajustement est tout de suite disponible dans le formulaire des recettes et depenses
+        categorie_ecart(db, Nature.RECETTE if r.ecart > 0 else Nature.DEPENSE)
     db.commit()
     return charger(db, r.id_rapprochement)
 
@@ -137,6 +138,18 @@ async def importer_releve(id_rapprochement: int, fichier: UploadFile = File(...)
     return {"lignes_importees": len(lignes), "rapprochees": len(pris), "non_rapprochees": len(lignes) - len(pris)}
 
 
+@router.get("/ecarts")
+def ecarts_a_regulariser(type_mouvement: TypeMouvement | None = None, id_mouvement: int | None = None,
+                         db: Session = Depends(get_db), _=Depends(get_current_user)):
+    """Ecarts sans operation d'ajustement, avec tout ce qu'il faut pour pre-remplir le formulaire.
+    `id_mouvement` : l'operation en cours de modification, dont l'ecart reste propose."""
+    R = Rapprochement
+    lignes = db.scalars(select(R).where(R.ecart != 0).order_by(R.date_rapprochement.desc(), R.id_rapprochement.desc())).unique()
+    sorties = [proposition(db, r) for r in lignes if a_regulariser(r, id_mouvement)]
+    db.commit()  # la categorie d'ecart est creee au premier usage
+    return [p for p in sorties if not type_mouvement or p["type_mouvement"] == type_mouvement]
+
+
 @router.get("/{id_rapprochement}")
 def detail(id_rapprochement: int, db: Session = Depends(get_db), _=Depends(get_current_user)):
     r = charger(db, id_rapprochement)
@@ -172,19 +185,6 @@ def valider(id_rapprochement: int, data: ValidationRapprochementIn, db: Session 
     return r
 
 
-def categorie_ecart(db: Session, nature: Nature) -> Categorie:
-    """Categorie des ajustements d'ecart (creee au premier usage) : excedent = recette, manquant = depense."""
-    nom = "Écart de rapprochement : " + ("excédent" if nature == Nature.RECETTE else "manquant")
-    cat = db.scalar(select(Categorie).where(Categorie.libelle_categorie == nom, Categorie.nature == nature))
-    if not cat:
-        cat = Categorie(libelle_categorie=nom, nature=nature, description="Régularisation des écarts constatés au rapprochement", actif=True)
-        db.add(cat)
-        db.flush()
-    elif not cat.actif:
-        cat.actif = True
-    return cat
-
-
 @router.post("/{id_rapprochement}/regulariser", response_model=RapprochementOut, status_code=201)
 def regulariser(id_rapprochement: int, data: RegularisationIn, db: Session = Depends(get_db),
                 user: Utilisateur = Depends(require_roles(*ROLES_RAPPRO))):
@@ -197,21 +197,14 @@ def regulariser(id_rapprochement: int, data: RegularisationIn, db: Session = Dep
         raise HTTPException(400, f"Cet ecart est deja regularise par l'operation {r.ajustement.reference}")
     if not r.compte.actif:
         raise HTTPException(400, "Compte inactif")
-    ecart = D(r.ecart)
-    excedent = ecart > 0  # solde reel > solde comptable : de l'argent en plus
-    cat = categorie_ecart(db, Nature.RECETTE if excedent else Nature.DEPENSE)
-    mode = db.scalar(select(ModePaiement).where(func.upper(ModePaiement.libelle_mode) == "ESPECES")) or db.scalar(select(ModePaiement).limit(1))
-    if not mode:
-        raise HTTPException(400, "Aucun mode de paiement defini")
-    id_r = r.id_rapprochement
-    verrou = date_verrou(db)  # periode cloturee : l'ajustement est date le lendemain de la cloture
-    mv = creer_mouvement(db, MouvementIn(
-        date_mouvement=max(r.date_rapprochement, (verrou + timedelta(days=1)) if verrou else r.date_rapprochement), libelle=f"Régularisation de l'écart du rapprochement n°{id_r} ({r.compte.libelle_compte})",
-        montant=abs(ecart), type_mouvement=TypeMouvement.ENCAISSEMENT if excedent else TypeMouvement.DECAISSEMENT,
-        id_compte=r.id_compte, id_categorie=cat.id_categorie, id_mode=mode.id_mode, reference_paiement=f"AJUST-R{id_r}"), user)
-    r = charger(db, id_r)
-    r.id_mouvement_ajustement = mv.id_mouvement
+    p = proposition(db, r)
+    if not p["id_mode"]:
+        raise HTTPException(400, "Aucun mode de paiement defini pour ce type de compte")
+    creer_mouvement(db, MouvementIn(**{k: p[k] for k in ("date_mouvement", "libelle", "montant", "type_mouvement", "id_compte",
+                                                         "id_categorie", "id_mode", "reference_paiement", "id_rapprochement")}), user)
+    r = charger(db, id_rapprochement)
     if data.commentaire:
         r.commentaire = data.commentaire
     db.commit()
-    return charger(db, id_r)
+    db.refresh(r)  # recharge la relation « ajustement » pour que la reponse donne sa reference et son statut
+    return r

@@ -5,6 +5,7 @@ Invariants verifies (apres chaque scenario) :
   == rapport.solde_final == previsions.solde_actuel
   dashboard.total_recettes/depenses == rapport (toutes dates) ;  solde_final == SI + RE - DE + transferts externes
 """
+import uuid
 from decimal import Decimal
 
 import pytest
@@ -25,9 +26,12 @@ def creer_compte(client, h, nom, devise="MGA", initial="1000000"):
 
 
 def mouvement_valide(client, h, ref, type_mv, categorie, montant, compte):
+    banque = compte["type_compte"] == "BANQUE"  # le mode de paiement suit le type du compte
+    mode = next(m["id_mode"] for m in client.get("/api/modes-paiement", headers=h).json() if m["libelle_mode"] == ("VIREMENT" if banque else "ESPECES"))
     r = client.post("/api/mouvements", json={
         "date_mouvement": "2026-11-09", "libelle": "test coherence", "montant": montant, "type_mouvement": type_mv,
-        "id_compte": compte["id_compte"], "id_categorie": ref["cats"][categorie], "id_mode": ref["mode"]}, headers=h)
+        "id_compte": compte["id_compte"], "id_categorie": ref["cats"][categorie], "id_mode": mode,
+        "reference_paiement": f"H-{uuid.uuid4().hex[:10]}" if banque else None}, headers=h)
     assert r.status_code == 201, r.text
     v = client.post(f"/api/mouvements/{r.json()['id_mouvement']}/valider", headers=h)
     assert v.status_code == 200, v.text

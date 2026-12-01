@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import ADMIN, DG, RF, get_current_user, require_roles
+from ..deps import DG, RF, get_current_user, require_roles
 from ..models import Budget, Categorie, Nature, Utilisateur
 from ..schemas import BudgetIn, BudgetOut, BudgetUpdate
 from ..services import budgets as svc

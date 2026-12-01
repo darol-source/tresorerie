@@ -6,7 +6,7 @@ export function useActionsMouvement(apres) {
   const valider = async (mv) => {
     try {
       await api(`/mouvements/${mv.id_mouvement}/valider`, { method: "POST" });
-      ui.succes(`Opération ${mv.reference} validée`);
+      ui.succes(`Opération ${mv.reference} validée${mv.prevision_liee ? `, prévision « ${mv.prevision_liee.libelle} » mise à jour` : ""}`);
       apres?.();
       return true;
     } catch (e) { ui.erreur(e.message); return false; }

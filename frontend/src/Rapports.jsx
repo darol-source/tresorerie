@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, qs, telecharger } from "./api";
-import { Alerte, Carte, Chargement, Kpi, PageTete, Segment, Vide, useChargement, useUI } from "./ui.jsx";
+import { Alerte, Carte, Chargement, Kpi, Onglets, PageTete, Segment, Vide, useChargement, useUI } from "./ui.jsx";
+import ReelPrevu from "./ReelPrevu.jsx";
 import { Icone } from "./icones.jsx";
 import { aujourdhui, debutMois, finMois, fmtAr, fmtDate, fmtPct, isoLocal } from "./format.js";
 
@@ -16,6 +17,15 @@ function plage(preset) {
 }
 
 export default function Rapports() {
+  const [onglet, setOnglet] = useState("synthese");
+  const onglets = <Onglets valeur={onglet} onChange={setOnglet} options={[["synthese", "Synthèse de la période"], ["comparaison", "Réel et prévisions"]]} />;
+  if (onglet === "comparaison") {
+    return (<><PageTete titre="Rapports financiers" sousTitre="Ce qui était prévu, ce qui s'est passé, et ce qui vient." />{onglets}<ReelPrevu /></>);
+  }
+  return <Synthese onglets={onglets} />;
+}
+
+function Synthese({ onglets }) {
   const ui = useUI();
   const [preset, setPreset] = useState("mois");
   const [[debut, fin], setPeriode] = useState(plage("mois"));
@@ -28,6 +38,7 @@ export default function Rapports() {
     <>
       <PageTete titre="Rapports financiers" sousTitre="Synthèse des recettes et dépenses validées sur la période choisie."
         actions={<div className="groupe-btn">{["pdf", "xlsx"].map((x) => <button key={x} className="btn btn-secondaire" onClick={() => exporter(x)}><Icone nom="telecharger" taille={15} />{x.toUpperCase()}</button>)}</div>} />
+      {onglets}
       <div className="page-actions" style={{ marginBottom: 16 }}>
         <Segment valeur={preset} onChange={choisir} options={[["mois", "Ce mois"], ["precedent", "Mois précédent"], ["trimestre", "Trimestre"], ["annee", "Année"], ["perso", "Personnalisé"]]} />
         <input type="date" value={debut} max={fin} onChange={(e) => { setPreset("perso"); setPeriode([e.target.value, fin]); }} aria-label="Du" />

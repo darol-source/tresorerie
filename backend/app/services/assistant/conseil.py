@@ -16,10 +16,11 @@ from sqlalchemy import select
 from ...config import settings
 from ...deps import ROLES_AUDIT
 from ...models import Categorie, Client, CompteTresorerie, Fournisseur, ModePaiement, TypeFacture
+from ..modes import completer_compte_mode
 from ...routers import factures
 from .. import agent as ag
 from . import decisions as dec
-from .langage import ar, date_echeance, date_saisie, deux_periodes, fr, montant, norm, periode, retirer_echeance
+from .langage import REFERENCE, ar, date_echeance, date_saisie, deux_periodes, fr, montant, norm, periode, retirer_echeance
 
 HORIZON_JOURS = 30
 MSG_ROLE = "Cette analyse est réservée aux rôles Administrateur, Directeur général, Responsable financier et Comptable."
@@ -175,7 +176,7 @@ def h_priorites(c) -> str:
         plan = calc_priorites(c.db, c.user)["plan"]
     except ag.ErreurAgent as e:
         return str(e)
-    lien(c, "factures", "Ouvrir Créances et dettes")
+    lien(c, "factures", "Ouvrir les créances")
     return dec.rendre_priorites(plan, source())
 
 
@@ -196,11 +197,11 @@ def _resoudre(c, nature: str, obligatoire: bool = True):
     if not categorie and len(categories) == 1:
         categorie = categories[0]
     modes = list(c.db.scalars(select(ModePaiement)))
-    mode = next((x for x in modes if norm(x.libelle_mode).replace("_", " ") in n or norm(x.libelle_mode)[:6] in n), None) or next(
-        (x for x in modes if x.libelle_mode == "ESPECES"), modes[0] if modes else None)
+    compte, mode, possibles = completer_compte_mode(n, comptes, modes, compte, norm)
     manque = []
     if obligatoire and not compte:
-        manque.append("le compte (" + ", ".join(x.libelle_compte for x in comptes) + ")")
+        manque.append("le compte (" + ", ".join(x.libelle_compte for x in possibles) + ")" if possibles
+                      else "un compte compatible avec ce mode de paiement (créez-le dans Argent, onglet Comptes)")
     if obligatoire and not categorie:
         manque.append("la catégorie (" + ", ".join(x.libelle_categorie for x in categories) + ")")
     return compte, categorie, mode, manque
@@ -212,9 +213,19 @@ def h_facture(c) -> str:
     creance, dette = bool(re.search(r"creance|client", n)), bool(re.search(r"dette|fournisseur", n))
     if creance == dette:
         return "Il me manque le type : s'agit-il d'une créance (client) ou d'une dette (fournisseur) ?"
+    if creance and settings.creance_sur_commande:
+        lien(c, "factures", "Ouvrir les créances")
+        return "Une créance se crée à partir d'un bon de commande client : ouvrez Ventes, onglet Créances, puis « Créer depuis un bon de commande »."
     modele, colonne, mot = (Client, "nom_client", "client") if creance else (Fournisseur, "nom_fournisseur", "fournisseur")
     tiers = c.tiers(modele, colonne)
     manque = []
+    categorie = None
+    if dette and settings.dette_sur_commande:  # dette directe : hors achat, avec sa categorie
+        possibles = [x for x in c.db.scalars(select(Categorie).where(Categorie.actif.is_(True)))
+                     if x.nature.value == "DEPENSE" and not x.exige_bon_commande]
+        categorie = next((x for x in possibles if norm(x.libelle_categorie) in n), possibles[0] if len(possibles) == 1 else None)
+        if not categorie:
+            manque.append("la catégorie de la dette, hors achat (" + ", ".join(x.libelle_categorie for x in possibles) + ")")
     if not tiers:
         manque.append(f"le {mot} (nom exact ; créez-le d'abord avec « Crée le {mot} … » s'il n'existe pas)")
     elif len(tiers) > 1:
@@ -231,7 +242,8 @@ def h_facture(c) -> str:
     t = tiers[0]
     erreur = _proposer(c, "proposer_creation_facture", {
         "type_facture": "CREANCE" if creance else "DETTE", "id_tiers": t.id_client if creance else t.id_fournisseur,
-        "date_facture": aujourdhui.isoformat(), "date_echeance": echeance.isoformat(), "montant": float(valeur)})
+        "date_facture": aujourdhui.isoformat(), "date_echeance": echeance.isoformat(), "montant": float(valeur),
+        "id_categorie": categorie.id_categorie if categorie else None})
     if erreur:
         return erreur
     return f"Je prépare {'une créance' if creance else 'une dette'} de {ar(valeur)} pour {getattr(t, colonne)}, échéance le {fr(echeance)}. Confirmez avec le bouton ci-dessous."
@@ -305,9 +317,14 @@ def router_creation(c) -> str:
     n = c.n
     if re.search(r"^(\w+\s+)?(prevois|planifie|programme)\b", n):
         return h_prevision(c)
-    operation = re.search(r"depense|recette|vente|achat|decaissement|encaissement", n)
-    if re.search(r"\bfac (c|f)\b|\bfacture\b", n) and re.search(r"paiement|paye|payer|payez|regle|reglez|reglement|encaisse", n) and not operation:
-        return h_paiement(c)
+    reste = n  # un nom de categorie (« en Achats ») ne fait pas d'une facture ou de son reglement une nouvelle operation
+    for categorie in c.db.scalars(select(Categorie).where(Categorie.actif.is_(True))):
+        reste = reste.replace(norm(categorie.libelle_categorie), " ")
+    operation = re.search(r"depense|recette|vente|achat|decaissement|encaissement", reste)
+    if re.search(r"\bfac (c|f)\b|\bfacture\b", n) and re.search(r"paiement|paye|payer|payez|regle|reglez|reglement|encaisse", n):
+        cite_reference = any(m.group().startswith("fac") for m in REFERENCE.finditer(n))
+        if cite_reference or not operation:
+            return h_paiement(c)
     if re.search(r"creance|dette|facture", n) and not operation:
         return h_facture(c)
     return ai.h_creation(c)

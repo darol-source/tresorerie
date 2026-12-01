@@ -86,16 +86,38 @@ class Categorie(Base):
     # Categorie reservee au reglement d'une creance ou d'une dette (Encaisser / Payer) : creances et dettes sont deja comptees dans les
     # previsions a leur echeance, donc elle est interdite dans les previsions et dans les recettes/depenses saisies a la main
     reservee_reglement: Mapped[bool] = mapped_column(Boolean, default=False)
+    marque_locative: Mapped["CategorieLocative | None"] = relationship(lazy="selectin", viewonly=True, uselist=False)
+
+    @property
+    def locative(self) -> bool:
+        """Categorie de la location : ses recettes passent par un contrat de location."""
+        return self.marque_locative is not None
+
+
+class CategorieLocative(Base):
+    __tablename__ = "categorie_locative"
+    id_categorie: Mapped[int] = mapped_column(ForeignKey("categorie.id_categorie"), primary_key=True)
 
 
 class Client(Base):
     __tablename__ = "client"
+    __table_args__ = (Index("uq_client_fournisseur_lie", "id_fournisseur_lie", unique=True),)  # un fournisseur n'est lie qu'a un client
     id_client: Mapped[int] = mapped_column(primary_key=True)
     nom_client: Mapped[str] = mapped_column(String(150))
     telephone: Mapped[str | None] = mapped_column(String(30))
     email: Mapped[str | None] = mapped_column(String(150))
     adresse: Mapped[str | None] = mapped_column(String(255))
     actif: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Meme entreprise ou personne que ce fournisseur (un tiers peut etre client ET fournisseur). Un fournisseur ne peut etre lie
+    # qu'a un seul client (index unique). Les creances restent portees par le client, les dettes par le fournisseur : rien ne change
+    # dans les factures, commandes et mouvements, on relie simplement les deux fiches.
+    id_fournisseur_lie: Mapped[int | None] = mapped_column(ForeignKey("fournisseur.id_fournisseur"))
+
+    fournisseur_lie: Mapped["Fournisseur | None"] = relationship(back_populates="client_lie", lazy="joined")
+
+    @property
+    def fournisseur_lie_nom(self) -> str | None:
+        return self.fournisseur_lie.nom_fournisseur if self.fournisseur_lie else None
 
 
 class Fournisseur(Base):
@@ -106,6 +128,16 @@ class Fournisseur(Base):
     email: Mapped[str | None] = mapped_column(String(150))
     adresse: Mapped[str | None] = mapped_column(String(255))
     actif: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    client_lie: Mapped["Client | None"] = relationship(back_populates="fournisseur_lie", lazy="joined", uselist=False)
+
+    @property
+    def id_client_lie(self) -> int | None:
+        return self.client_lie.id_client if self.client_lie else None
+
+    @property
+    def client_lie_nom(self) -> str | None:
+        return self.client_lie.nom_client if self.client_lie else None
 
 
 class ModePaiement(Base):
@@ -153,6 +185,38 @@ class MouvementTresorerie(Base):
     utilisateur: Mapped[Utilisateur] = relationship(lazy="joined", foreign_keys=[id_utilisateur])
     client: Mapped[Client | None] = relationship(lazy="joined")
     fournisseur: Mapped[Fournisseur | None] = relationship(lazy="joined")
+    lien_prevision: Mapped["LienPrevision | None"] = relationship(viewonly=True, uselist=False, lazy="selectin")
+
+    @property
+    def prevision_liee(self) -> dict | None:
+        """Prevision que la validation de cette operation en attente realisera."""
+        lien = self.lien_prevision
+        p = lien.prevision if lien else None
+        if not p or self.statut != Statut.BROUILLON or p.statut != StatutPrevision.PREVU:
+            return None
+        return {"id_prevision": p.id_prevision, "libelle": p.libelle, "montant": p.montant, "date_prevue": p.date_prevue, "solder": lien.solder}
+
+    facture_reelle: Mapped["FactureReelle | None"] = relationship(
+        primaryjoin="foreign(MouvementTresorerie.id_facture) == FactureReelle.id_facture", viewonly=True, uselist=False, lazy="selectin")
+    piece_commande: Mapped["PieceCommande | None"] = relationship(
+        primaryjoin="foreign(MouvementTresorerie.id_commande) == PieceCommande.id_commande", viewonly=True, uselist=False, lazy="selectin")
+
+    @property
+    def justificatif(self) -> str | None:
+        """Ce qui justifie l'operation : sa piece, le document de sa facture ou de son bon, ou le rapprochement regularise."""
+        if self.piece_justificative:
+            return "PIECE"
+        if self.facture_reelle and self.facture_reelle.fichier:
+            return "FACTURE"
+        if self.piece_commande:
+            return "COMMANDE"
+        if self.rapprochement_ajuste:
+            return "RAPPROCHEMENT"
+        return None
+
+    @property
+    def id_rapprochement(self) -> int | None:
+        return self.rapprochement_ajuste.id_rapprochement if self.rapprochement_ajuste else None
 
     @property
     def compte_libelle(self) -> str:
@@ -252,6 +316,21 @@ class Facture(Base):
     fournisseur: Mapped[Fournisseur | None] = relationship(lazy="joined")
     categorie: Mapped[Categorie | None] = relationship(lazy="joined")
     plan_echeances: Mapped[list["EcheanceFacture"]] = relationship(order_by="EcheanceFacture.numero", cascade="all, delete-orphan", lazy="selectin")
+    reelle: Mapped["FactureReelle | None"] = relationship(lazy="selectin", cascade="all, delete-orphan")
+    contrat: Mapped["ContratLocation | None"] = relationship(
+        primaryjoin="foreign(Facture.id_commande) == ContratLocation.id_commande", viewonly=True, uselist=False, lazy="selectin")
+
+    @property
+    def location(self) -> bool:
+        return self.contrat is not None
+
+    @property
+    def numero_reel(self) -> str | None:
+        return self.reelle.numero if self.reelle else None
+
+    @property
+    def a_document(self) -> bool:
+        return bool(self.reelle and self.reelle.fichier)
 
     @property
     def categorie_libelle(self) -> str | None:
@@ -335,6 +414,11 @@ class Rapprochement(Base):
     @property
     def anomalie(self) -> bool:
         return Decimal(self.ecart) != 0
+
+
+# lien inverse (lecture seule) : l'ecart de rapprochement que regularise une operation
+MouvementTresorerie.rapprochement_ajuste = relationship(Rapprochement, foreign_keys=[Rapprochement.id_mouvement_ajustement],
+                                                        uselist=False, viewonly=True, lazy="selectin")
 
 
 class LigneReleve(Base):
@@ -464,6 +548,7 @@ class Commande(Base):
     id_fournisseur: Mapped[int | None] = mapped_column(ForeignKey("fournisseur.id_fournisseur"))
     id_utilisateur: Mapped[int] = mapped_column(ForeignKey("utilisateur.id_utilisateur"))
     date_creation: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    location: Mapped["ContratLocation | None"] = relationship(lazy="selectin", cascade="all, delete-orphan", uselist=False)
 
     client: Mapped[Client | None] = relationship(lazy="joined")
     fournisseur: Mapped[Fournisseur | None] = relationship(lazy="joined")
@@ -543,3 +628,45 @@ class EcheanceFacture(Base):
     numero: Mapped[int] = mapped_column()
     date_echeance: Mapped[date] = mapped_column(Date)
     montant: Mapped[Decimal] = mapped_column(Numeric(15, 2))
+
+
+class LienPrevision(Base):
+    """Reponse a « cette operation paie-t-elle une prevision ? ». Sans prevision : non, operation hors prevision.
+    Tant que l'operation attend la validation, la prevision choisie lui est reservee ; la validation la realise."""
+    __tablename__ = "lien_prevision"
+
+    id_mouvement: Mapped[int] = mapped_column(ForeignKey("mouvement_tresorerie.id_mouvement"), primary_key=True)
+    id_prevision: Mapped[int | None] = mapped_column(ForeignKey("prevision.id_prevision"), index=True)
+    solder: Mapped[bool] = mapped_column(default=False)  # paiement inferieur : True = la prevision est entierement cloturee
+
+    prevision: Mapped["Prevision | None"] = relationship(lazy="joined")
+
+
+class ContratLocation(Base):
+    """Complete une commande client quand il s'agit d'un contrat de location : duree louee et facon de payer.
+    Le contrat suit ainsi les memes regles qu'un bon de commande (previsions, creance, reglement, document)."""
+    __tablename__ = "contrat_location"
+
+    id_commande: Mapped[int] = mapped_column(ForeignKey("commande.id_commande"), primary_key=True)
+    date_debut: Mapped[date] = mapped_column(Date)
+    date_fin: Mapped[date] = mapped_column(Date)
+    mode: Mapped[str] = mapped_column(String(10), default="UNE_FOIS")  # UNE_FOIS | PAR_MOIS
+    nb_mensualites: Mapped[int | None] = mapped_column()
+    date_premiere_echeance: Mapped[date | None] = mapped_column(Date)
+
+
+class PieceCommande(Base):
+    """Document PDF d'origine d'un devis ou d'un bon de commande."""
+    __tablename__ = "piece_commande"
+
+    id_commande: Mapped[int] = mapped_column(ForeignKey("commande.id_commande"), primary_key=True)
+    fichier: Mapped[str] = mapped_column(String(255))
+
+
+class FactureReelle(Base):
+    """Facture reelle (Odoo, fournisseur...) correspondant a une creance ou une dette : son numero et son document, tous deux facultatifs."""
+    __tablename__ = "facture_reelle"
+
+    id_facture: Mapped[int] = mapped_column(ForeignKey("facture.id_facture"), primary_key=True)
+    numero: Mapped[str | None] = mapped_column(String(60), index=True)
+    fichier: Mapped[str | None] = mapped_column(String(255))
